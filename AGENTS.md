@@ -252,11 +252,16 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 ## 9 素材创作流程（4x4 表 → 切片 → 门禁 → 入库 → 接进投影层）
 
-**顺序固定**，每步一条命令、一行 JSON；细节与实测数字见 `design.md` §12.5–12.14。
+**两条线，别混**：
+- **帧动画（主线，已在跑）**：Nano 出 4×4 帧表 → 切片 → 门禁 → 入库 → 投影层播 16 帧。
+- **骨骼 cutout（探针已通，未接进游戏）**：Nano 出**拆件图**（同一角色摊开的六块零件）→ 连通域切块 →
+  `Bone2D` 套娃 + 子 `Polygon2D` → 动作=纯数据 rotation。见 §9.1。
+
+**顺序固定**，每步一条命令、一行 JSON；细节与实测数字见 `design.md` §12.5–12.15。
 
 | 步 | 命令 | 判据（agent 读这个） |
 |---|---|---|
-| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图脚本 `tools/img_nano.sh`，密钥 `~/.env: APIMART_API_KEY`；也可 `./tools/img_nano.sh "<prompt>" --ref …` 单独出图） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
+| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图脚本**已迁进仓库** `tools/img_nano.sh`，密钥 `~/.env: APIMART_API_KEY`；也可 `./tools/img_nano.sh "<prompt>" --ref …` 单独出图；**`--out` 必须给绝对路径**，它原样打印路径，相对路径会让 `asset.lua` 认不出产物） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
 | **2 看图** | `read` 那张 sheet png（或 `tests/movie.lua` 的 `thumbs.png`） | **门禁不看语义**：同角色、帧序、动作对不对只有眼睛能判——必做，不能省 |
 | **3 门禁** | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=…% opaque_min=…% motion=…` |
 | **4 入库** | `luajit tests/asset.lua install <srcdir> --dest godot/assets/<角色><动作>16` | `ASSET {"ok":true,"step":"install","frames":16,"gate":"SLICE CHECK PASS …"}` |
@@ -275,6 +280,8 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
   **中位**不透明≥10%（最小值只会被单帧拉低，抓不到「整表空」）/ 相邻帧平均差≥0.5 / 脚底最低不透明行极差≤1px。
   判别器自证：`luajit tests/slice.lua --selftest` → `SLICE SELFTEST PASS (3/3 夹具红在预期那条)`。
 - **门禁全是几何/统计，不校验语义**（已知盲区）：换 16 个不同角色也能 PASS。所以第 2 步看图不能省。
+  已量过、**还没进门禁**的候选判据：**帧序光滑性**＝「相邻帧平均差 / 随机帧对平均差」，实测正常 0.64–0.94、
+  打乱帧序 1.08 → 阈值 ≤1.0 能抓住「帧序乱了」（配一个 `shuffle` 坏夹具即可自证）。同角色一致性还没判据。
 - **切片走 C**（`native/slice.c` + `godot/ffi_native.lua`，ABI=2）：白底抠透明 + 包围盒 + 统一缩放 + alpha 加权双线性；
   4096²=16M 像素在 Lua 要几秒。`./native/build.sh` 重编。
 - **仓库根的 16 个 GIF 只是参照语料**（512×512×16 帧、**没有 alpha**，白底烤进图里）：抽帧对比可以
@@ -292,3 +299,40 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
    **不许**为了让门禁绿去手改 `test/golden/*.png`。
 
 **lite 工具**：`iso_game{action="asset"|"slice"|"assetcheck"}` 是同一件事的 lite 入口（一行 JSON 返回）。
+
+### 9.1 第二条线：骨骼 cutout（关键帧 → 任意动作，探针已跑通 16 tick 挥剑）
+
+**为什么**：帧动画每换一个动作就要 Nano 出 16 帧（34–58s + 人眼看图）；骨骼这条**一次拆件、动作变数据**。
+Godot **不会生成新像素**（没有位图补间/AI 出图），但能把关键帧图**变形**（三条路：帧动画 / 骨骼 cutout /
+`AnimationPlayer` 属性插值；`design.md` §12.15）。
+
+```bash
+# 1) 出拆件图（白底、部件间留白；--ref 锁同一角色）
+./tools/img_nano.sh "把<角色>拆成可动画的部件图：白底，分开摆放 6 块独立零件（头盔/躯干/左臂/右臂/左腿/右腿），
+                     侧面朝右站立姿势，画风同参考图，粗黑描边" --ref <角色图> --size 1:1 --res 1K --out out/rig_probe/nano
+# 2) 切块：白底不是前景 → 1/4 缩图上做 4 邻域连通域（正好 6 个），bbox 当部件框；
+#    抠透明 alpha = clip((255 - min(r,g,b))/60, 0, 1)（全分辨率逐像素 BFS 太慢，别干）
+# 3) rig 探针（已有脚本）：
+RIG_PARTS=out/rig_probe/parts RIG_OUT=out/rig_probe/swing16 \
+  $HOME/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64 \
+  --path godot --script res://tests/rig_probe.lua
+# → RIG rig h=120px torso=27x43 / RIG saved 16 frames → out/rig_probe/swing16/t00..t15.png
+```
+
+**纪律（踩过的坑，别反着改）**：
+
+1. **不用 `Skeleton2D` + 权重**：`gs.new("Bone2D")` 当普通 `Node2D` 用（`position`/`rotation`/`rest`）套一
+   棵骨树，每个部件 = 该骨的一个子 `Polygon2D`（硬绑定）。Lua 桥上建得出来、`gs.packed("vector2",…)` 赋
+   `polygon`/`uv` 也通（§12.15 里「Lua 桥转换风险」已实测排除）。
+2. **`Polygon2D.uv` 是纹理像素坐标，不是 0..1**——写 `(0,0),(1,0),(1,1),(0,1)` 只采到左上 1 个像素，
+   画出来一片半透明底色，看着像「图没加载」（这个坑会白调半天）。
+3. **关节位置从部件尺寸算**（髋=root 原点 / 腿顶=髋 / 躯干底=髋 / 躯干顶=颈 / 肩在 `torso_h*0.74`），
+   别手填比例——手填的接不齐（头盔浮空、腿断开）。
+4. **动作 = 纯数据**（`pose_at(t)` 每骨一个 rotation），**按 tick 直接设 `bone.rotation`**，不 `play()`、
+   不读 delta → 与 L2「效果是 tick 的纯函数」一致。
+5. **脚本首行必须 `--@base SceneTree`**，否则引擎报「doesn't inherit from SceneTree or MainLoop」。
+6. **拆件图要求「上臂+前臂分开」才会弯肘**：现在两臂画在一张图里 → 整条臂刚性转，挥手感迟钝。
+
+**还没做**（要接进游戏先补这些）：`S` 按游戏单位尺寸（32×53）调；肘/膝拆分件；动作曲线改成
+`rig/actions/*.json`；接进 `godot/main.lua` + `render_diag` 探针（`nrig`/`nrigbone`）；门禁判别器自证。
+**目前只在探针里，游戏仍走帧动画。**
