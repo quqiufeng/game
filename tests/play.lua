@@ -5,7 +5,7 @@ local ROOT = (arg[0]:match("^(.*)tests/play%.lua$") or ""):gsub("/$", "")
 if ROOT == "" then ROOT = "." end
 local script = arg[1] or error("usage: luajit tests/play.lua <script> [outdir] [name]")
 local outdir = arg[2] or "out/play"
-local GODOT = os.getenv("ISO_GODOT") or (os.getenv("HOME") .. "/godot/Godot_v4.8-stable_linux.x86_64")
+local GODOT = os.getenv("ISO_GODOT") or (os.getenv("HOME") .. "/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64")
 
 local function sh(cmd)
   local rc = os.execute(cmd)

@@ -2,61 +2,87 @@
 
 AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 动画素材参考。
 
+> **一种全新的游戏开发模式**：agent 能**写**游戏代码（纯 Lua，毫秒级 sim）→ 自己**玩**（脚本词表驱动真引擎跑真回合）
+> → 自己**看**效果（先读 `ssim/phash/roi` 数字，超阈才看图）→ 自己**测**流程（八层门禁 + 一行 JSON 归因 + 判别器自证）。
+> 人只给想法与审美；每条能力都是一条命令、一行 JSON、固定退出码，无人值守也能跑（详见 `design.md` §0.1、`AGENTS.md` §8）。
+
 ## 内容
 
 | 文件 | 说明 |
 |---|---|
+| [`AGENTS.md`](AGENTS.md) | **项目约束（AI-agent 优先；性能最佳实践，实测验证过的）**：§0 铁律（量法/门禁判据/lens 查引擎）· §2 投影层 dirty+`gs.bulk` · §4 `native/` C+FFI · §5 fork 引擎 · **§8 全自动开发→测试→UI 验证流程**（一条命令一行 JSON、归因表、UI 数字优先）。**动手前先读它** |
 | [`design.md`](design.md) | **主文档**：LuaJIT FFI + Lua 逻辑层，Godot 4.8 官方二进制做渲染/输入/出帧；四条选型路线、会话契约、七层门禁、崩溃隔离、里程碑 M0–M6、素材生成链路 |
 | `*.gif` | 动画素材生成链路的**实测产物**（16 帧 / 512×512，4×4 接触表）：knight（骑士）、viking（维京）、diffwalk（动作幅度） |
+| [`GODOT_ARCH.md`](GODOT_ARCH.md) | **引擎速查（结合 `lens` 命令）**：索引在 `~/.local/share/lite/codesearch/godot-4.8-stable`；想问什么→敲哪条 lens（locate/grep/peek/context）；我们改过哪几个文件；引擎骨架谁调谁；坑（path 必须给仓库根、`modules/luajit` 不在 ctags 符号表里） |
 | `gd_a.png` / `gd_mov5.png` | Godot 4.8 探针截图（headless 断言 + 输入注入 + 视口截图 实测） |
 
 ## 已实现（M0–M6，design.md §8）
 
 | 命令 | 作用 |
 |---|---|
-| `luajit sim/run.lua --script "right:30;pick;ult;wait:60" --json --replay` | **L0 纯 Lua Sim**（毫秒级）：确定性哈希 / 回放自检 |
-| `luajit tests/play.lua "<script>" out/play` | **L2 Godot 4.8 渲染层**：吃 L0 的 trace/plan 投影落 state/PNG |
+| `luajit sim/run.lua --script "right:30;pick;ult;wait:60" --json --replay` | **玩法真值（Lua Sim）**（毫秒级）：确定性哈希 / 回放自检 |
+| `luajit tests/play.lua "<script>" out/play` | **引擎渲染层**（分叉 Godot 4.8 + 内嵌 LuaJIT `godot/main.lua`）：吃 Lua Sim 的 trace/plan 投影落 state/PNG |
 | `luajit tests/gate.lua --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
-| `luajit tests/agent.lua --scenario <名字>`（`--all` / `--list` / `--doctor`） | **agent 适配层**：按 `scenarios/*.json`（script + `expect` 断言 + golden）跑；失败带 `owner/file/hint/next`，默认 brief；`expect` 失败退出码 **19**。`--all` 跑全部场景回一张 `{passed,failed,results[]}` 表；`--doctor` 一次给出 godot 版本/DISPLAY/golden 数/场景数/最近 run |
-| `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具 + 第 7 个 `bad_expect` 必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等/断言不成立） |
-| `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png`；场景版＝`agent.lua --scenario X --movie [N]`（跑完门禁顺手录，回 `movie{dir,thumbs,frames}`） |
+| `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
+| `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
 | `luajit tests/caps.lua [--json] [--only 名字]` | **引擎能力探针**（27 项真跑，要有 DISPLAY）：shader/2D 光照遮挡/Camera2D/音频总线/物理/寻路/GUI/i18n/网络…；`pass=25 fail=0 na=2`（na=本机缺设备：TTS 无 speech-dispatcher、无 MIDI） |
 | `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|shot\|diff\|movie}`）拿到三元组；`shot` 出单帧 png，`diff` 给两图的 mean/peak/changed_frac/ssim/phash/roi |
 
 产物统一落 `out/run_<run_id>/`（`gate_final.json`/`gate_last.json`/`gate_a.png`/`gate_b.png`/`trace.jsonl`/`plan.json`/`log.txt`），只保留最近 10 次。
 
-目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs,caps}.gd）· `tests/{gate,play,movie,selftest,caps}.lua` · `test/golden/`。
+目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（Sim 入口）· `godot/`（**main.lua** 薄投影 + player_dot.lua + tests/{assert,pixdiff,api_check,thumbs,caps}.lua 探针）· `tests/{gate,play,movie,selftest,caps}.lua` · `test/golden/`。**仓库里已无 `.gd` 文件**（GDScript 全退场）
 
-**引擎在哪**：渲染跑官方二进制 `~/godot/Godot_v4.8-stable_linux.x86_64`；**同版本源码在盘上** `~/iso_gen/godot/godot-4.8-stable`（432M，`version.py` = 4.8/0/stable，查 C++ 实现/自编直接用）。盘上**只有 4.8**：老 4.7.2 源码树与它编的 `libgodot.so` 都已删，route A/C 要 libgodot 就从这份 4.8 源码自己编。
+**引擎在哪**：渲染跑**自编的分叉二进制** `~/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64`（源码 `~/iso_gen/godot/godot-4.8-stable`，多了一个 `modules/luajit`）；官方二进制 `~/godot/Godot_v4.8-stable_linux.x86_64` 仍在盘上做对照。**游戏的 L2 脚本是 LuaJIT，不是 GDScript**（见下）。
+
+**大量纯计算下沉 C（`native/`）**：`./native/build.sh` → `native/libgame_native.so`，Lua 侧经 `godot/ffi_native.lua`（唯一 `ffi.cdef`/`ffi.load` 点）调用；拿不到 `.so` 就回退纯 Lua（`pcall(require,"ffi_native")` → nil）。分工：**碰 Godot 对象的热点归 fork 的 bridge**（FFI 摸不到引擎 C++ 对象），**纯数值计算归 `native/*.c`**。已落地 `native/pixdiff.c`（pixdiff 的像素统计，640×360 一对图 0.353s → 0.167s，输出逐字节相同）。C 里不许 `-ffast-math` / `rand` / 时间（确定性）。
+
+**LuaJIT 内嵌（`modules/luajit`，ScriptLanguage）**：分叉引擎里注册了 `LuaLanguage`（`get_extension()="lua"`），所以
+`.tscn` 里 `script = ExtResource("main.lua")` 直接就能挂 Lua；`_ready/_process/_physics_process/_notification/_draw`
+按引擎虚函数派发；脚本里 `self` 就是挂它的节点，`self.position` / `self.add_child(...)` 这类直接读写引擎属性/方法。
+桥接 API（`lua_bridge.cpp`，Lua 侧全局 `gs`）：
+
+| 写法 | 作用 |
+|---|---|
+| `gs.new("Node2D", {position=...})` | `ClassDB::instantiate` 造节点/资源 |
+| `gs.static("Image","create",w,h,false,5)` | 调静态方法（`Image.create` 这类） |
+| `gs.singleton("OS")` | 拿引擎单例（OS / ProjectSettings / RenderingServer…） |
+| `gs.load("res://x.lua")` | 取资源（挂子节点脚本） |
+| `gs.connect(obj,"sig",fn)` | Lua 函数当 Callable 接信号 |
+| `gs.json_parse/json_stringify` | trace/state 的 JSON（空数组、`null`（`NULL` 哨兵）都原样往返） |
+| `gs.Vector2/Vector3/Vector2i/Color/NodePath` | 值类型（tagged table） |
+| `gs.bytes_from_string(s)` | 原始字节 → `PackedByteArray`（程序生成 PCM） |
+
+重编：`cd ~/iso_gen/godot/godot-4.8-stable && scons -j6 platform=linuxbsd target=editor debug_symbols=no linker=mold accesskit=no`（改模块 12s）。
+`godot/tests/*.lua` 全是 Lua 探针（pixdiff/api_check/thumbs/caps/assert），**已无 `.gd`**；GDScript 从仓库退场（引擎仍支持，但我们不用）。
 
 **没有 sh 包装**：`luajit` 是全局命令，入口就是 `luajit tests/gate.lua …` / `luajit tests/selftest.lua` / `luajit tests/play.lua …` / `luajit tests/movie.lua …` / `luajit sim/run.lua …`，一律在仓库根跑（`gate.lua` 会把 ROOT 算成绝对路径，因为 RUN 目录要传给 Godot）。
 
-**L2 用的是引擎真节点**（不是一块 immediate-mode 画布），但状态仍 100% 来自 L0 的 trace：
+**投影层用的是引擎真节点**（不是一块 immediate-mode 画布），但状态仍 100 来自 Lua Sim 的 trace：
 
 | 引擎能力 | 用在哪 |
 |---|---|
 | `TileMapLayer` + `TileSet` + `TileSetAtlasSource` | 棋盘格（程序生成 40×40 格砖） |
-| `AnimatedSprite2D` + `SpriteFrames` | 单位（`pause()` 掉自身计时，帧号由 L0 的 tick 推 → 确定性） |
+| `AnimatedSprite2D` + `SpriteFrames` | 单位（`pause()` 掉自身计时，帧号由 Lua Sim 的 tick 推 → 确定性） |
 | `ColorRect`（Control） | 血条 |
 | `PointLight2D` + `GradientTexture2D` | 玩家光晕（2D 光照） |
 | `GPUParticles2D` + `ParticleProcessMaterial` | 技能/击杀爆点（`use_fixed_seed=true`，可复现；`render_diag.nparts/npops` 计数） |
 | `AudioStreamPlayer` + `AudioStreamWAV` | 刷波/击杀音（程序生成 PCM；`ISO_AUDIO=0` 可关） |
 | `CanvasLayer` + `Label` | HUD |
 
-`godot/player_dot.gd` 是玩家圆点+选中环的子节点（父节点的 `_draw` 会被 TileMapLayer 盖住）。
+`godot/player_dot.lua` 是玩家圆点+选中环的子节点（父节点的 `_draw` 会被 TileMapLayer 盖住）。
 
 ## 引擎特性 / 核心 API 清单（Godot 4.8 实测）
 
-来源：`luajit tests/caps.lua`（`godot/tests/caps.gd`，27 项**真建节点真取像素**，不是 ClassDB 静态查表；
+来源：`luajit tests/caps.lua`（`godot/tests/caps.lua`，27 项**真建节点真取像素**，不是 ClassDB 静态查表；
 需要 DISPLAY，`--headless` 取不到像素）。当前 `pass=25 fail=0 na=2 total=27`。
-**加新能力前先照这张表点菜**：表里 `可用未用` 的行都已经在这台机器上跑通过，直接写进 `godot/main.gd` 即可。
+**加新能力前先照这张表点菜**：表里 `可用未用` 的行都已经在这台机器上跑通过，直接写进 `godot/main.lua` 即可。
 
-### A. 已在 L2 用着
+### A. 已在投影层（`godot/main.lua`）用着
 
 | 能力 | 核心 API（类.方法/属性） | 用在哪 |
 |---|---|---|
 | 棋盘 | `TileMapLayer` + `TileSet` + `TileSetAtlasSource` | 棋盘格（程序生成 40×40 格砖） |
-| 单位贴图 | `AnimatedSprite2D` + `SpriteFrames`，`sprite_frames.set_animation_speed` / `sprite.pause()` | `pause()` 掉自身计时，帧号由 L0 的 tick 推 → 确定性 |
+| 单位贴图 | `AnimatedSprite2D` + `SpriteFrames`，`sprite_frames.set_animation_speed` / `sprite.pause()` | `pause()` 掉自身计时，帧号由 Lua Sim 的 tick 推 → 确定性 |
 | 血条 | `ColorRect`（`Control`），`color` / `size` / `position` | 单位血条 |
 | 2D 光照 | `PointLight2D`（`texture` / `texture_scale` / `energy` / `color`）+ `GradientTexture2D`（`FILL_RADIAL`） | 玩家光晕 |
 | 粒子 | `GPUParticles2D` + `ParticleProcessMaterial`，`use_fixed_seed=true` / `seed` | 技能/击杀爆点（`render_diag.nparts/npops` 计数） |
@@ -67,7 +93,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | 2D 相机 | `Camera2D.position` / `.zoom` / `.offset` / `.make_current()` | 受击/击杀抖动（`cam.shake`）+ 缩放脉冲（`cam.zoom`），都是 `tick` 的纯函数 |
 | 关键帧淡出 | `AnimationPlayer.add_animation_library` + `Animation.track_insert_key`（`Overlay:modulate:a`）+ `play/pause/seek` | 击杀全屏闪白淡出 15 tick（`render_diag.nfade`） |
 
-### B. 实测可用、L2 还没用（照着写就行）
+### B. 实测可用、投影层还没用（照着写就行）
 
 | 分区 | 能力 | 核心 API | 探针 |
 |---|---|---|---|
@@ -100,7 +126,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `tts_voices` | `DisplayServer.tts_get_voices()` / `tts_speak()` | 本机没装 speech-dispatcher（`synth is null`，voices=0） |
 | `midi_inputs` | `OS.get_connected_midi_inputs()` | 本机没接 MIDI 设备（返回 `[]`） |
 
-### D. 写 L2 时的硬约束（踩过的坑）
+### D. 写投影层（`godot/main.lua`）时的硬约束（踩过的坑）
 
 - **主视口的 `use_hdr_2d` 运行期改不动**：要在 `project.godot` 写 `rendering/viewport/hdr_2d=true`；要临时验就开 `SubViewport`（`use_hdr_2d=true` + `render_target_update_mode = UPDATE_ALWAYS`）。
 - **`get_root().size` 在 `_initialize` 时是 (100,100)**，要等首帧后再取窗口尺寸。
@@ -110,7 +136,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 ## 设计骨架（详见 design.md）
 
 - **一条命令跑完**「断言 → 回放 → 截图 → 看图 → 改」，每次调用返回三元组：**状态 JSON + 图片路径 + 日志尾**，退出码即判据（0 绿 / 非 0 红 + `failed_gate` 归因）。
-- **选型（四选一）**：**D 为主** —— 纯 Lua Sim 跑 headless 断言/回放（毫秒级）+ Godot 4.8 官方二进制 GDScript 薄渲染层；A（godot-cpp 薄 C ABI 桥）备用；C（luajit 直驱 libgodot.so + dlsym C++ mangled 符号）只做探针；B（lua-gdextension）不做主力。
+- **选型（四选一）**：**D 为主** —— 纯 Lua Sim 跑 headless 断言/回放（毫秒级）+ Godot 4.8 分叉二进制（内嵌 LuaJIT ScriptLanguage，`modules/luajit`）的 **Lua 薄渲染层**（探针也全是 `.lua`，仓库已无 `.gd`）；A（godot-cpp 薄 C ABI 桥）备用；C（luajit 直驱 libgodot.so + dlsym C++ mangled 符号）只做探针；B（lua-gdextension）不做主力。
 - **门禁七层**：sim 断言 / 回放一致性 / 日志 / 帧到齐+事件窗口 / 动效阈值 / 状态不变式 / 视觉容差（SSIM+pHash+ROI，替代逐字节 golden）。
 - **崩溃隔离**：每次调用独立子进程 + 硬超时（断言 15s / 截帧 60s / movie 120s）+ `setsid` 杀进程组。
 

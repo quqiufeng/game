@@ -215,7 +215,7 @@ local gscript = base
 if gscript ~= "" then gscript = gscript .. ";" end
 gscript = gscript .. "state:gate_final.json;shot:gate_a.png;wait:20;shot:gate_b.png;state:gate_last.json"
 
-local GODOT = os.getenv("ISO_GODOT") or (os.getenv("HOME") .. "/godot/Godot_v4.8-stable_linux.x86_64")
+local GODOT = os.getenv("ISO_GODOT") or (os.getenv("HOME") .. "/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64")
 
 -- ---------- 结果状态 ----------
 local failed_gate, msg = nil, ""
@@ -324,7 +324,7 @@ local function phash_hamming(a, b)
 end
 
 local function pixdiff(a, b)
-  local cmd = string.format("A=%q B=%q %q --headless --path godot --script res://tests/pixdiff.gd", a, b, GODOT)
+  local cmd = string.format("A=%q B=%q %q --headless --path godot --script res://tests/pixdiff.lua", a, b, GODOT)
   local rc, out = run(cmd, 30)
   local js = out:match("PIXDIFF ([^\n]+)")
   if not js then return nil, "pixdiff 无输出 rc=" .. rc .. " " .. out:sub(-200) end
@@ -482,13 +482,13 @@ end
 if want.api and not failed_gate then
   local toks = {}
   local seen = {}
-  local lp = io.popen(string.format("ls %q/godot/*.gd %q/godot/tests/*.gd 2>/dev/null", ROOT, ROOT))
+  local lp = io.popen(string.format("ls %q/godot/*.lua %q/godot/tests/*.lua 2>/dev/null", ROOT, ROOT))
   for path in lp:lines() do
     local src = slurp(path) or ""
     for line in src:gmatch("[^\n]+") do
       if not line:match("^%s*#") then
         -- 字符串字面量里的 "Node2D.x=%.1f" 不是 API 调用，先剥掉引号内内容
-        -- （caps.gd:376 的 detail 串曾把 api 层误判成 API FAIL Node2D.x）
+        -- （caps 的 detail 串曾把 api 层误判成 API FAIL Node2D.x）
         local code = line:gsub('"[^"]*"', '""'):gsub("'[^']*'", "''")
         for cls, mth in code:gmatch("([A-Z][%w_]+)%.([%a_][%w_]*)") do
           local t = cls .. "." .. mth
@@ -498,7 +498,7 @@ if want.api and not failed_gate then
     end
   end
   lp:close()
-  local cmd = string.format("TOKENS=%q %q --headless --path godot --script res://tests/api_check.gd",
+  local cmd = string.format("TOKENS=%q %q --headless --path godot --script res://tests/api_check.lua",
     table.concat(toks, ","), GODOT)
   local rc, out = run(cmd, 30)
   if rc ~= 0 then

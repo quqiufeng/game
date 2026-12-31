@@ -1,0 +1,235 @@
+# AGENTS.md — ~/Desktop/game
+
+**本文件是项目约束，不是教程**：每条都是实测验证过的性能优化最佳实践（2026-12-31），
+动手改性能相关代码前**逐条遵守**。原理与完整数据见 `design.md` §12.1/§12.2/§12.3；
+代码 > 本文档 > `design.md` 里的旧数字。
+
+**项目定位**：AI-agent 优先的游戏开发项目 —— agent **写**代码、自己**玩**、自己**看**效果、自己**测**流程
+（`design.md` §0.1 的四能力表；流程与判据见本文 §8）。人只给想法与审美。
+
+## 0 铁律（改代码前先读）
+
+1. **量了再改，改完再量**：没有前后数字的「优化」不算优化。基准夹具在 `~/iso_gen/godot/perf/`
+   （不入库）：`mkstress.lua` 造 2001 行 × 40 单位 = 7.4MB 的合成 trace，
+   `bench.sh <trace> <plan> <outdir> [label]` 跑引擎并打印 `frame_avg/p50/p90`、`loop_avg`、
+   `draw_avg`、`nodes`、wall 并**把启动与帧时间分开**（`wall - frames_sum`）。
+2. **量性能必须带 `--agent-deterministic`**（vsync 关、max_fps 固定）——否则 `frame_us` 量到的是
+   present 等待的 16.6ms 噪声，所有对比都不可信。
+3. **先猜再验是错的**：用 `--agent-timeline` 的 `loop_us/sync_us/draw_us` 定位相位，别整段盲改。
+4. **确定性不可让**：任何优化都必须让「同脚本 → 同画面 / 同 `sim_hash`」。判据是门禁：
+   `luajit tests/gate.lua --script "<script>" --name demo2` → `ok=true`，
+   `ssim=0.9924 phash_hd=0 roi_hud=1.0000 roi_board=0.9914`（这是改前的基准值，改了必须还是它）。
+5. **改完必跑**：`luajit tests/selftest.lua`（7 夹具）+ 上面的 gate。
+   只改 Lua/文档不算「改 C」（改 `~/iso_gen/godot/...` 里的 module 才要增量编 12s）。
+6. **不知道引擎 API / 要查引擎源码 → 先读 `GODOT_ARCH.md`，用 `lens` 命令查**，
+   **不许用传统的 `grep` / `read` 去翻 `~/iso_gen/godot/godot-4.8-stable` 的源码**（见 §5.0）。
+   `lens` 的索引已建好（`~/.local/share/lite/codesearch/godot-4.8-stable`），`grep/read` 是退路不是首选。
+7. **本项目是 AI-agent 优先的游戏开发项目**：任何验证都必须是「一条命令 → 一行 JSON + 固定退出码」，
+   做到 agent 无人值守就能自测、自归因（见 §8「全自动流程」）；**不许**依赖人肉看画面 / 口头结论。
+
+## 1 性能瓶颈在哪（别再猜错）
+
+| 层 | 每帧成本（2001 帧 × 40 单位压测） | 能不能砍 |
+|---|---|---|
+| 引擎 `SceneTree::process` + message flush | ~146us | 与本项目无关，别动 |
+| **Lua ↔ bridge 的跨桥调用**（`Object::set`、属性 get、方法闭包） | 原本 ~200us + | **能砍，是主要着力点**（见 §2） |
+| `RenderingServer::draw`（节点/命令 flush） | ~300us | 要砍得动节点数/合批 |
+| Lua 表分配 | 可忽略 | **别碰**（见 §3） |
+| 启动 trace 解析 | 7.4MB → 242ms（已用 C 解析器砍过） | 已优化 |
+
+**结论一句话：瓶颈是「每次跨桥 + 每个 `Object::set`」，不是 Lua 分配。**
+
+## 2 投影层（`godot/main.lua`）的硬约束
+
+**投影层不写玩法规则**（唯一例外见 §2.7 互动模式：引擎里跑的是同一份 `sim/game/` 模块，不是重写规则）。
+
+1. **值没变就不往引擎里写**：所有每帧投影字段都要有 dirty 判断
+   （单位 `sx/sy/fr/fl/hw` 放 `unit_last[id]`，相机 `cam_last_ox/oy/zoom`，淡出 `fade_seeked`）。
+   写引擎前先比本地缓存，字段没变就跳过——这一刀曾把 `sync_view` 49.5us → 35.7us。
+2. **能批量就批量：走 `gs.bulk.*`，不要逐单位跨桥**。投影第 2 步的顺序固定为
+   「**先纯 Lua 算完（含 dirty 判断）→ 再几次 `gs.bulk` 一次写完**」，
+   Lua 侧用**复用缓冲**（`bp_nodes/bp_xy/bp_n`… 只覆写前 n 项，零分配）：
+   - `gs.bulk.set_vec2(nodes, "position", xy, n)`（xy 平铺 `{x1,y1,…}`）
+   - `gs.bulk.set_num(nodes, "frame", vals, n)`
+   - `gs.bulk.set_shader(mats, "flash", vals, n)`
+   这一刀是收益最大的一刀：`loop_us` 338 → 221us（-35%），`frame_us` 663 → 533us（-20%）。
+3. **每帧不写「跟着父节点走」的东西**：一个单位 = 一个 `Node2D` 根（`_get_unit_node`），
+   spr/bg/fg 挂其下、局部偏移建节点时固定 → 移动只写 **1 次** `root.position`（原来 3 次）。
+4. **属性 get 也要省**：`spr.material` 原来是每单位每帧一次属性 get + 一次 `ObjBox` userdata 分配
+   → 建节点时缓存进 `nd.mat`（`loop_us` 368 → 349us）。
+5. **重绘/文本要 dirty**：`player_dot.queue_redraw()` / `hud_label.text` 只在值变时调
+   （省掉每帧一次 `_draw` 与一次字符串构造/写入）。
+6. **`gs.Vector2(...)` 每帧每单位分配一次就够**——批量接口吃平铺数字数组，不再逐个建 Vector2 表。
+7. **互动模式（`ISO_LIVE=<dir>`）是唯一的「非 trace」入口，但分层不变**：引擎里的内嵌 LuaJIT
+   **`require("sim")` 跑同一份 `sim/game/` 模块**（`package.path` 指 `res://../sim/game/`），
+   外部进程（`luajit -e` / 任何 agent）把命令**追加**到 `<dir>/cmd`，引擎每帧只读新增字节 →
+   推进 tick → 投影 → 把当帧真值原子写回 `<dir>/state.json`。**和真人玩没区别，手换成外部进程**。
+   - 命令：`key <dir> <0|1>` / `act <pick|ult|whirl>` / `step N` / `shot <abs png>` / `log <abs json>` / `quit`
+   - 纪律：不在投影层重写规则；确定性照旧——把 `input_log.json` 拿回纯 sim 重放，`sim_hash`
+     必须与互动那局**完全相同**；判据 = `luajit tests/live.lua out/live` → `ok=true`。
+   - `state.json` 是当帧真值；要等就轮询 `frame` 变大（不是「读缓存」）。
+
+## 3 不要做的事（实测无收益，别重走）
+
+- **`table.new` / `table.clear`（OpenResty 那套）**：它们本来就是 LuaJIT 内建
+  （`require("table.new")` 直接可用，同一套 C 实现）。试过把热点全换成它（容器预分配、`alive`
+  逐帧 clear、复用 Vector2 表）→ A/B 三轮 `frame_avg` 725us vs 683us（无收益，已还原）。
+  **Lua 侧建表的成本不是问题，别在这花时间。**
+- **bridge 方法闭包缓存**（`push_cached_method`）已实现但本负载 `loop_us` 持平——热点在属性写。
+  留着给「每帧大量方法调用」的场景，**别指望它救帧时间**。
+- **别把 sim 用 C 重写**：`luajit ~/iso_gen/godot/perf/simport.lua` 量出 2000 tick 里
+  `step=1ms`、`state+encode=31ms`、`sha256=9ms`，合计 41ms —— 重写收益≈0。
+
+## 4 「大量纯计算」下沉 C + FFI（`native/`）
+
+**分工别搞反**：
+
+| 热点 | 写在哪 | 为什么 |
+|---|---|---|
+| 每帧跨桥 / 写 Godot 对象 | fork 的 `modules/luajit/lua_bridge.cpp`（改完增量编 12s） | Godot 对象是引擎内 C++，**FFI 摸不到** |
+| 纯数值计算（不碰对象：图像统计、空间查询、寻路、超长序列化） | 仓库根 `native/*.c` + `godot/ffi_native.lua` | 不必改引擎、不必重编 |
+
+已落地范例：`native/pixdiff.c` + `native/build.sh` → `native/libgame_native.so`；
+`godot/ffi_native.lua` 是**唯一的 `ffi.cdef`/`ffi.load` 点**（找库顺序 `res://../native/` →
+`$GAME_NATIVE_LIB` → `./native/`），`abi` 版本不符返回 nil。
+
+约束：
+
+1. **可回退**：拿不到 `.so` / 没有 ffi 时必须能回退纯 Lua（`pcall(require,"ffi_native")` → nil），
+   别让 headless / 别架构直接崩。
+2. **两条路结果必须逐字节相同**：C 的累加顺序照抄 Lua 版（行优先、double、不减顺序）；
+   验证手法是「改前存一份输出、改后 diff」。已验：pixdiff 两对图 `PIXDIFF` 输出 diff 全等。
+3. **C 里禁 `-ffast-math`、`rand()`、时间、全局可变状态**——`sim_hash`/golden 必须只随输入变。
+4. **GC 安全**：`ffi.cast("T*", lua_string)` 的裸指针只当场用，**不许存起来**（字符串被 GC 就是悬垂）。
+5. **判据**：几十万次循环才值得 C（像素统计、上千单位空间查询）。640×360 一对图的像素统计
+   墙钟 0.353s → 0.167s（剩下全是引擎启动），这就是它该在 C 里的样子。
+
+## 5 引擎分叉侧（`~/iso_gen/godot/godot-4.8-stable`）
+
+### 5.0 查引擎 API / 源码：**先读 `GODOT_ARCH.md`，用 `lens`**（不是 grep/read）
+
+```lua
+-- 索引在 ~/.local/share/lite/codesearch/godot-4.8-stable，path 一律给仓库根
+lens{ action="grep",   path=ROOT, pattern="某符号|某补丁" }          -- 找已知名字（1~2s 扫全仓）
+lens{ action="locate", path=ROOT, query="不知道名字的语义描述" }     -- 语义找文件/符号
+lens{ action="peek",   path=ROOT.."/某文件.cpp", line=147, lines=14 } -- 读上下文（path 要是文件）
+lens{ action="context",path=ROOT, query="Object::set", depth=2 }     -- 调用链（仅上游符号有效）
+```
+（`ROOT=~/iso_gen/godot/godot-4.8-stable`；`GODOT_ARCH.md` 有完整的「问什么→哪条命令」表和三条坑）
+
+- **不许**用 `bash grep` / `read` 去翻引擎源码——那是退路，只有 `lens` 明确查不到时才用。
+- `modules/luajit` 不在 ctags 符号表里（`locate`/`context` 查不到 `LuaInstance::call_lua`）→
+  我们自己的模块用 `lens{action="grep", path=ROOT.."/modules/luajit", pattern=…}` 或 `peek`（文本读）。
+- `lens` 的行号是索引快照，改过 `modules/luajit/*.cpp` 后行号会漂 → 以 `peek` 读到的当前文件为准。
+- 增量编（12s）：
+  `cd ~/iso_gen/godot/godot-4.8-stable && ~/iso_gen/godot/.venv-scons/bin/scons -j6 platform=linuxbsd target=editor debug_symbols=no linker=mold accesskit=no c_compiler_launcher=ccache cpp_compiler_launcher=ccache progress=no`
+- **改过 C 必须重编 + 起验证实例跑真回合**，再看门禁；别「只改 C 不重编就 reboot」。
+- bridge 侧已做的优化（`modules/luajit/lua_bridge.cpp`）：
+  `FastJsonParser`（`gs.json_parse` 直通，7.4MB 546→238ms）、`cached_sn`（Lua 字符串 → `StringName*`
+  registry 缓存）、`gs.bulk.*`、`push_cached_method`。
+- **踩过的坑**：`cached_sn` 的 cache-miss 分支 `rawset` 已吃掉 key+ud，只能 `lua_pop(L,1)`
+  （多弹一个 → Lua 侧 `table index is nil`，`_process` 每帧静默失败，要靠 `xpcall`+traceback 才看得见）。
+- 引擎侧三个 `--agent-*` 开关（`--agent-probe` / `--agent-timeline` / `--agent-deterministic`）
+  的发射点/退出码坑见 `design.md` §12.1「三个坑」。
+
+## 6 常用命令速查
+
+```bash
+# 压测（性能改动的唯一判据来源；产物放 ~/iso_gen/，别写 /tmp）
+~/iso_gen/godot/perf/bench.sh ~/iso_gen/godot/perf/stress_trace.jsonl \
+    ~/iso_gen/godot/perf/stress_plan.json ~/iso_gen/godot/perf/out_mylabel mylabel
+
+# 门禁（画面/确定性）
+luajit tests/gate.lua --script "right:60;pick;wait:60;ult;whirl;wait:120;pick;ult;wait:120" --name demo2
+luajit tests/selftest.lua            # 7 个坏输入夹具
+luajit tests/caps.lua                # 27 项引擎能力探针（要有 DISPLAY）
+
+# 单进程性能量
+luajit sim/run.lua --script "wait:2000" --trace-out /tmp/t.jsonl --plan-out /tmp/p.json --out /tmp/o
+luajit ~/iso_gen/godot/perf/simport.lua     # sim 各段耗时
+
+# 查引擎 API / 源码（不用 bash grep / read 翻引擎源码！）
+# 见 GODOT_ARCH.md 与 §5.0：lens{action="grep|locate|peek|context", path=~/iso_gen/godot/godot-4.8-stable, …}
+
+# 互动模式（外部 luajit -e 像玩家一样操控真引擎里的一局）
+luajit tests/live.lua out/live        # 端到端自测（含重放等价断言）
+# 手动：ISO_LIVE=$HOME/iso_gen/live1 godot --path godot &  然后
+luajit -e 'local f=io.open(os.getenv("HOME").."/iso_gen/live1/cmd","a"); f:write("key right 1\n"); f:close()'
+
+# 编 C 内核
+./native/build.sh
+```
+
+- **产物别写 `/tmp`**（本项目规矩）：放大一点的产物用 `~/iso_gen/`；一次性小文件无妨。
+- **没有 sh 包装**：`luajit` 是全局命令，入口一律在仓库根跑。
+- **不 print key、不提交（commit/push 只在用户明说时）**。
+
+## 7 改动收工清单（性能类 PR）
+
+- [ ] `bench.sh` 前后各跑 2~3 次（run 间 ±5% 噪声，别拿一次当结论），把数字写进 `design.md` §12.1
+- [ ] `gate --name demo2` → `ok=true` + `ssim=0.9924 phash_hd=0`（画面逐字节未变）
+- [ ] `luajit tests/selftest.lua` → PASS；动引擎 C 的再跑 `luajit tests/caps.lua`（25/0/2）
+- [ ] 回退路径还在（`ffi_native` 拿不到 → 纯 Lua；dirty 缓存失效 → 仍是正确画面）
+- [ ] 结论（做了什么／为什么／反着改会踩什么）写进 `design.md`，不写行号、存坑不存过程
+
+## 8 全自动流程：开发 → 测试 → UI 验证（**本项目是 AI-agent 优先的游戏开发项目**）
+
+**定位**：这个项目写给 AI agent 用——每一步都必须**一条命令、一行 JSON、固定退出码**，
+agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人肉看画面 / 记状态 / 口头结论」。
+判定器（门禁）本身就是被测试的对象：判别器要能证明它能抓住坏输入（`selftest.lua`）。
+
+### 8.1 闭环（顺序固定，别一上来就起 Godot）
+
+| 阶段 | 命令 | 判据（agent 读这个） | 成本 |
+|---|---|---|---|
+| **L0 纯 Lua Sim** | `luajit sim/run.lua --script "<词表>" --json` | `sim_hash` / 不变式；玩法逻辑错在这里就停 | 毫秒 |
+| **八层门禁（主闸）** | `luajit tests/gate.lua --script "<词表>" --name demo2` | 一行 JSON：`ok` / `failed_gate` / `exit_code` / `note` | ~8s |
+| 判别器自证 | `luajit tests/selftest.lua` | 7 个坏输入夹具**全红且红在预期那一层** | 数个门禁跑 |
+| 引擎能力探针 | `luajit tests/caps.lua [--json] [--only 名字]` | `pass=25 fail=0 na=2`（27 项真建节点真取像素） | 数十秒 |
+| L2 投影落盘 | `luajit tests/play.lua "<词表>" <outdir> [name]` | `state.json` / `shots/*.png` / `log.txt` | ~10s |
+| **UI 单帧截图** | `iso_game` 工具 `action="shot"`（或脚本里加 `shot:a.png`） | 返回 `shot` 的 png 路径 → 需要时 `read` 图 | |
+| **UI 两图对比** | `iso_game action="diff" a=… b=…`（= `godot --headless --script res://tests/pixdiff.lua`） | `mean/peak/changed_frac/ssim/phash/roi` 六个数字 | ~0.2s |
+| 逐帧录像 | `luajit tests/movie.lua "<词表>" <outdir> [nthumbs]` | `THUMBS OK frames=N` + `thumbs.png`（一次看整段动画） | |
+| **互动模式（真人等价）** | `luajit tests/live.lua out/live`（或 `ISO_LIVE=<dir> godot --path godot` + `luajit -e` 发命令） | `{ok:true, hash==replay_hash}`：外部进程发 `key/act/shot/log/quit` → 引擎跑真回合 → 重放同 hash | ~6s |
+
+**lite 环境里优先用 `iso_game` 工具**（`helper/iso_game.lua`）：`action=gate/sim/selftest/play/shot/diff/movie/caps`，
+返回的就是 `{ok, failed_gate, exit_code, run_id, state, shots, summary, note, log_tail}` 三元组，
+省一次 shell 输出解析；`--json` / 命令行版本是同一件事（同一个脚本，别写第二套）。
+
+### 8.2 归因表（`failed_gate`，固定映射，不许自创）
+
+| `failed_gate` | exit | 谁来背 |
+|---|---|---|
+| `null` | 0 | 全绿 |
+| `sim` | 10 | 玩法逻辑错 → 改 `sim/game/` |
+| `replay` | 11 | 不确定（随机/浮点/遍历序） |
+| `align` | 12 | 两边 tick 不一致 → 查投影层有没有偷跑逻辑 |
+| `state` | 13 | 状态不变式破 → 看 `state.json` |
+| `frame` | 14 | 帧没到齐/事件窗口错 → 查卡死/await |
+| `motion` | 15 | 画面静止/瞬移 → 查动画/VFX 是否真被调 |
+| `log` | 16 | 报错被吞 → 读 `log_tail`（`SCRIPT ERROR` / `Lua Error` / `attempt to call/index nil`） |
+| `api` | 17 | 用了不存在的引擎 API（静态扫 `godot/*.lua` 的 `Class.method`） |
+| `visual` | 18 | 画面容差超阈（SSIM/pHash/ROI） |
+| `timeout` | 124 | 硬超时（卡死） |
+| `crash` | 134/139 | 引擎/FFI 级崩（SIGABRT/SIGSEGV） |
+
+### 8.3 UI 验证的规矩（**数字优先，看图第二**）
+
+1. **先看数字**：`diff` 的 `ssim/phash/roi_hud/roi_board`；超阈才去 `read` 图。
+   默认档是容差（SSIM），**`--strict` 逐字节比对只在「画面必须逐字节不变」的改动里用**
+   （性能/重构）——逐字节对正常迭代必然过脆，红了会诱使 agent 去调渲染参数凑字节。
+2. **改视觉/动画就一定要看图**：`read` 单帧 `shot` png；整段动效用 `movie` 的 `thumbs.png`（网格）。
+3. **golden 只许显式 `--bless`**，而且要在交付说明里写「画面为什么变了」；**不许**为了让门禁绿去手改 `test/golden/*.png`。
+4. **UI 断言走确定性**：`GPUParticles2D.use_fixed_seed=true`、`AnimationPlayer` 只 `seek()+pause()` 不 `play()`、
+   所有 L2 效果是 tick 的纯函数（不读 `delta`、不用随机）→ 同脚本同画面。
+5. **「跑到了但报错被吞」是最常见的假绿**：`log` 层专职抓它；修完先跑 `gate --layers log` 快速确认。
+
+### 8.4 全自动纪律
+
+- **交付前必过**：`selftest`（判别器还灵）+ `gate --name demo2`（画面/确定性）+ 改 C 的再跑 `caps`、`bench.sh`。
+- **每次 `gate` 都要解析 `ok`/`failed_gate`**，别只看退出码；失败直接按 §8.2 归因，不猜。
+- **产物路径**：`out/run_*/`（每次 run 独立目录，带 `run_id`）；放大件/临时大文件用 `~/iso_gen/`，**别写 `/tmp`**。
+- **脚本词表（§4.1）**：`right:N` / `wait:N` / `goto:X,Y` / `pick` / `ult` / `whirl` / `state:P` / `shot:P` / `quit`。
+- **agent 不留口头结论**：跑完把判据与数字落进 `out/` 或 `design.md`，别只说「我跑过」。
+- **无人值守（serve/wake）也一样**：全链路就是上面这些命令，不需要人点任何东西；
+  失败时先看 `log_tail` 再看 `design.md` §5 的层说明，不要靠反复重跑来「碰运气」。

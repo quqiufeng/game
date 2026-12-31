@@ -57,7 +57,7 @@ function M.encode(v)
   return "null"
 end
 
--- 解码（读 scenario/*.json、读 run 产物用；不做 canonical，只管把 JSON 读成表）
+-- 解码（读 run 产物用；不做 canonical，只管把 JSON 读成表）
 local function decode_error(s, pos, msg)
   error(string.format("json.decode: %s at %d: %s", msg, pos, s:sub(pos, pos + 20)), 0)
 end

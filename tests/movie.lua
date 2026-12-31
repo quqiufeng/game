@@ -4,7 +4,7 @@ if ROOT == "" then ROOT = "." end
 local script = arg[1] or error("usage: luajit tests/movie.lua <script> [outdir] [nthumbs]")
 local outdir = arg[2] or "out/movie"
 local nth = arg[3] or "12"
-local GODOT = os.getenv("ISO_GODOT") or (os.getenv("HOME") .. "/godot/Godot_v4.8-stable_linux.x86_64")
+local GODOT = os.getenv("ISO_GODOT") or (os.getenv("HOME") .. "/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64")
 
 local p = io.popen(string.format("mkdir -p %q && cd %q && pwd", outdir, outdir))
 local OUT = (p:read("*l") or outdir):gsub("%s+$", "")
@@ -19,7 +19,7 @@ os.execute(string.format(
   ROOT, OUT .. "/trace.jsonl", OUT .. "/plan.json", OUT, GODOT, ROOT .. "/godot", OUT .. "/frame.png", OUT .. "/log.txt"))
 
 local p2 = io.popen(string.format(
-  "cd %q && %q --headless --path %q --script res://tests/thumbs.gd -- %q %q 2>&1",
+  "cd %q && %q --headless --path %q --script res://tests/thumbs.lua -- %q %q 2>&1",
   ROOT, GODOT, ROOT .. "/godot", OUT, nth))
 local out = p2:read("*a") or ""
 p2:close()
