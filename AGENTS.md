@@ -153,6 +153,7 @@ luajit ~/iso_gen/godot/perf/simport.lua     # sim 各段耗时
 
 # 素材链一条命令：出 4x4 表（Nano）→ 切片（C 内核）→ 素材门禁 → meta.json
 luajit tests/asset.lua gen --name knight --prompt "<4x4 重绘提示词>" --ref <png> --res 1K --out out/asset_knight
+luajit tests/asset.lua install out/asset_knight --dest godot/assets/knight_walk16   # 成品装进游戏目录（--dest 必填）
 luajit tests/asset.lua check out/asset_knight        # = tests/slice.lua --check
 luajit tests/asset.lua meta  out/asset_knight        # 溯源：prompt / refs md5 / sheet md5
 
@@ -248,3 +249,46 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 - **agent 不留口头结论**：跑完把判据与数字落进 `out/` 或 `design.md`，别只说「我跑过」。
 - **无人值守（serve/wake）也一样**：全链路就是上面这些命令，不需要人点任何东西；
   失败时先看 `log_tail` 再看 `design.md` §5 的层说明，不要靠反复重跑来「碰运气」。
+
+## 9 素材创作流程（4x4 表 → 切片 → 门禁 → 入库 → 接进投影层）
+
+**顺序固定**，每步一条命令、一行 JSON；细节与实测数字见 `design.md` §12.5–12.14。
+
+| 步 | 命令 | 判据（agent 读这个） |
+|---|---|---|
+| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>` | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
+| **2 看图** | `read` 那张 sheet png（或 `tests/movie.lua` 的 `thumbs.png`） | **门禁不看语义**：同角色、帧序、动作对不对只有眼睛能判——必做，不能省 |
+| **3 门禁** | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=…% opaque_min=…% motion=…` |
+| **4 入库** | `luajit tests/asset.lua install <srcdir> --dest godot/assets/<角色><动作>16` | `ASSET {"ok":true,"step":"install","frames":16,"gate":"SLICE CHECK PASS …"}` |
+| **5 接投影层** | `godot/main.lua` 里加载帧 + 一个探针 | `gate demo2` → `ok=true` 且数字不变（见下「纪律」） |
+
+**每条规则都有实测代价，别反着改**：
+
+- **`--res 1K` 默认够用**：1K 表切片后过门禁，游戏尺寸与 4K 肉眼无差；4K 表 16MB 纯撑仓库。
+- **`--ref` 必须传**（同一张 4×4 表）：`ref` 缺 → 每次换形象；传了才能「换动作不换角色」（走路→挥剑就是这么锁住的）。
+  SD/AnimateDiff 那条链锁不住形象（出的是 toon 风动漫女），只用来定姿势骨架。
+- **成品入库、源表不入库**：入库只有帧 + `manifest.json` + `meta.json`（`godot/assets/knight_walk16` 332K、
+  `knight_attack16` 204K）；4K/1K 源表留在 `out/`（已 gitignore），`meta.sheet.path` 指向它做回源证据。
+- **`install --dest` 必填**：`manifest.name` 是**动作名**（`knight` / `knight_atk`），目录名是
+  **角色+动作+帧数**（`knight_walk16` / `knight_attack16`）——不是一回事，猜必错。
+- **素材门禁 6 条判据**（`godot/tests/asset_check.lua`）：帧数 / 每帧尺寸==cell / 每帧不透明≥1% /
+  **中位**不透明≥10%（最小值只会被单帧拉低，抓不到「整表空」）/ 相邻帧平均差≥0.5 / 脚底最低不透明行极差≤1px。
+  判别器自证：`luajit tests/slice.lua --selftest` → `SLICE SELFTEST PASS (3/3 夹具红在预期那条)`。
+- **门禁全是几何/统计，不校验语义**（已知盲区）：换 16 个不同角色也能 PASS。所以第 2 步看图不能省。
+- **切片走 C**（`native/slice.c` + `godot/ffi_native.lua`，ABI=2）：白底抠透明 + 包围盒 + 统一缩放 + alpha 加权双线性；
+  4096²=16M 像素在 Lua 要几秒。`./native/build.sh` 重编。
+- **仓库根的 16 个 GIF 只是参照语料**（512×512×16 帧、**没有 alpha**，白底烤进图里）：抽帧对比可以
+  （PIL `im.seek(i)` 拼 4×4 表，或按「不是白底」取前景算 IoU），但新素材是 Nano 重出的**新形象**，
+  GIF 不能当 golden。
+
+**接进投影层的纪律**（第 5 步，最容易犯错的地方）：
+
+1. **缺素材不许崩**：`knight_walk16` 读不到回退老的 4 帧；`knight_attack16` 读不到整段挥剑跳过（只画圆点）。
+2. **不许改玩法**：`sim_state` 没有「单位正在攻击」这种相位，就**不要给 sim 加字段**（加字段 → 改 `sim_hash`
+   → 全套 golden 重掷）。用 `sim/run.lua` 透出的 trace `ev`（`ult`/`whirl`/`kill`，**按 `ev.t` 归位、别看行号**）
+   驱动**纯表现量**——挥剑就是这么接的（`design.md` §12.14）。
+3. 探针写进 `render_diag`（如 `nslash` / `atkframes`），**不参与哈希**，用来给门禁断言。
+4. 换素材若画面真的变了：`gate --name demo2 --bless` 显式重掷 golden，并在交付说明里写「画面为什么变了」；
+   **不许**为了让门禁绿去手改 `test/golden/*.png`。
+
+**lite 工具**：`iso_game{action="asset"|"slice"|"assetcheck"}` 是同一件事的 lite 入口（一行 JSON 返回）。
