@@ -49,3 +49,9 @@ recall_log.jsonl
 out/
 staging.json
 staging.lock
+
+# godot 编辑器（luajit tests/editor.lua 起无界面编辑器时生成；我们不走进口流水线）
+godot/.godot/
+*.uid
+godot/assets/*.png.import
+godot/out_ed*.tscn

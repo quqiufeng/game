@@ -41,6 +41,18 @@ frames = 0
 tex = {}
 frames_res = nil
 sprites_loaded = 0
+walk_frames_src = "?"
+-- 挥剑素材（res://assets/knight_attack16/，16 帧）：由 trace 的 ev（ult/whirl）触发，
+-- **纯表现量**：不改 sim_hash、不影响任何 sim 判定；素材缺失就整段跳过（回退到只有圆点）。
+atk_tex = {}
+atk_frames = nil
+atk_loaded = 0
+slash_spr = nil
+evs_at = {}          -- tick → { "ult" / "whirl" / ... } 来自 trace 的 ev[].t（真发生 tick）
+slash_start = -1
+slash_frame = -1
+nslash = 0
+swing_tick_seen = {}
 outdir = "."
 done = false
 draw_count = 0
@@ -189,11 +201,15 @@ end
 -- ---------- 场景搭建 ----------
 
 function _make_frames()
+	return _make_frames_of(tex, true)
+end
+
+function _make_frames_of(list, looped)
 	local sf = gs.new("SpriteFrames")
 	sf.set_animation_speed("default", 8.0)
-	sf.set_animation_loop("default", true)
-	for i = 1, #tex do
-		sf.add_frame("default", tex[i])
+	sf.set_animation_loop("default", looped == true)
+	for i = 1, #list do
+		sf.add_frame("default", list[i])
 	end
 	return sf
 end
@@ -308,6 +324,19 @@ function _build_scene()
 	player_dot.name = "PlayerDot"
 	player_dot.set_script(gs.load("res://player_dot.lua"))
 	self.add_child(player_dot)
+
+	if atk_frames ~= nil then
+		slash_spr = gs.new("AnimatedSprite2D")
+		slash_spr.name = "PlayerSlash"
+		slash_spr.sprite_frames = atk_frames
+		slash_spr.centered = true
+		slash_spr.position = gs.Vector2(-999, -999)
+		slash_spr.scale = gs.Vector2(SPR_W / 96.0, SPR_H / 160.0)
+		slash_spr.play("default")
+		slash_spr.pause()
+		slash_spr.visible = false
+		self.add_child(slash_spr)
+	end
 
 	player_light = gs.new("PointLight2D")
 	player_light.name = "PlayerLight"
@@ -582,6 +611,60 @@ function sync_view()
 				player_dot.queue_redraw()
 			end
 		end
+
+		-- 挥剑（纯表现量）：玩家在本 tick 之前 SWING_TICKS 内放过 ult/whirl 就播对应那帧。
+		-- 事件来自 trace 的 ev（§12.10，按 ev.t 归位，不是按行号）；素材/事件缺就整段不动。
+		if slash_spr ~= nil then
+			local SWING = 16
+			local st_tick = math.floor(tonumber(st.tick) or tick)
+			local start = -1
+			for back = 0, SWING - 1 do
+				local tt = st_tick - back
+				local l = evs_at[tt]
+				if l then
+					for i = 1, #l do
+						local nm = l[i]
+						if nm == "ult" or nm == "whirl" then
+							start = tt
+							break
+						end
+					end
+				end
+				if start >= 0 then
+					break
+				end
+			end
+			if start >= 0 then
+				if slash_start ~= start then
+					slash_start = start
+					nslash = nslash + 1
+				end
+				local fr2 = math.min(SWING - 1, st_tick - start)
+				-- 挥剑期间由骑士精灵充当玩家本体 → 把蓝圆点藏起来（否则圆圈盖在脸上看不清）
+				if player_dot ~= nil and player_dot.visible then
+					player_dot.visible = false
+				end
+				slash_spr.position = ppos
+				if not slash_spr.visible then
+					slash_spr.visible = true
+				end
+				if slash_frame ~= fr2 then
+					slash_spr.frame = fr2
+					slash_frame = fr2
+				end
+			else
+				if slash_start >= 0 then
+					slash_start = -1
+					slash_frame = -1
+				end
+				if slash_spr.visible then
+					slash_spr.visible = false
+				end
+				if player_dot ~= nil and not player_dot.visible then
+					player_dot.visible = true
+				end
+			end
+		end
 	end
 
 	-- 4) HUD 文本（tick 取 sim_state 的 tick：互动模式下投影 tick 恒为 0）
@@ -717,6 +800,8 @@ function _render_diag()
 		naudio = sfx_plays,
 		nflash = nflashes,
 		nfade = nfades,
+		nslash = nslash,
+		atkframes = atk_loaded,
 		nunits = #_units_of(st),
 		draws = draw_count,
 	}
@@ -783,6 +868,21 @@ function _ready()
 			if type(obj) == "table" then
 				states[#states + 1] = obj.sim_state
 				hashes[#hashes + 1] = obj.sim_hash
+				-- ev：自上一行以来新增的事件，**按事件自己的 t 归位**（不是按行号，§12.10）
+				if type(obj.ev) == "table" then
+					for i = 1, #obj.ev do
+						local e = obj.ev[i]
+						if type(e) == "table" then
+							local et = math.floor(tonumber(e.t) or 0)
+							local name = tostring(e.e or "")
+							if name ~= "" then
+								local l = evs_at[et]
+								if not l then l = {}; evs_at[et] = l end
+								l[#l + 1] = name
+							end
+						end
+					end
+				end
 			end
 		end
 	end
@@ -816,24 +916,58 @@ function _ready()
 	end
 
 	local ps = gs.singleton("ProjectSettings")
-	for i = 0, 3 do
-		local p = string.format("res://assets/knight_walk_%d.png", i)
-		local img = gs.new("Image")
-		local err = img.load(ps.globalize_path(p))
-		if err == 0 then
-			local t = gs.new("ImageTexture")
-			t.set_image(img)
-			tex[#tex + 1] = t
-			sprites_loaded = sprites_loaded + 1
+	-- 走路帧：优先新素材 godot/assets/knight_walk16/（16 帧 96x160，luajit tests/slice.lua 切的），
+	-- 拿不到就回退老的 4 帧 —— 缺素材不许崩（和 ffi_native 的回退纪律一样）。
+	local function load_frames(dir_fmt, n)
+		local got = 0
+		for i = 0, n - 1 do
+			local p = string.format(dir_fmt, i)
+			local img = gs.new("Image")
+			local err = img.load(ps.globalize_path(p))
+			if err == 0 then
+				local t = gs.new("ImageTexture")
+				t.set_image(img)
+				tex[#tex + 1] = t
+				sprites_loaded = sprites_loaded + 1
+				got = got + 1
+			end
 		end
+		return got
+	end
+	local ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16)
+	if ngot == 0 then
+		ngot = load_frames("res://assets/knight_walk_%d.png", 4)
+		walk_frames_src = "legacy4"
+	else
+		walk_frames_src = "knight_walk16"
 	end
 	frames_res = _make_frames()
+
+	-- 挥剑帧（16 帧 96x160）：拿不到就整段跳过（atk_frames 为 nil，只画圆点）
+	local function load_group(fmt, n, into)
+		local got = 0
+		for i = 0, n - 1 do
+			local img = gs.new("Image")
+			local err = img.load(ps.globalize_path(string.format(fmt, i)))
+			if err == 0 then
+				local t = gs.new("ImageTexture")
+				t.set_image(img)
+				into[#into + 1] = t
+				got = got + 1
+			end
+		end
+		return got
+	end
+	atk_loaded = load_group("res://assets/knight_attack16/knight_atk_%d.png", 16, atk_tex)
+	if atk_loaded > 0 then
+		atk_frames = _make_frames_of(atk_tex, false)
+	end
 	_build_scene()
 	gs.connect(gs.singleton("RenderingServer"), "frame_post_draw", _on_post_draw)
 	local nsteps = 0
 	for _ in pairs(steps_by_tick) do
 		nsteps = nsteps + 1
 	end
-	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d", total_ticks, nsteps, sprites_loaded))
+	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s", total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src)))
 	print("[boot] total=" .. tostring(math.floor((os.clock()-_b0)*1000)) .. "ms")
 end

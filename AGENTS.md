@@ -151,6 +151,21 @@ luajit ~/iso_gen/godot/perf/simport.lua     # sim 各段耗时
 # 查引擎 API / 源码（不用 bash grep / read 翻引擎源码！）
 # 见 GODOT_ARCH.md 与 §5.0：lens{action="grep|locate|peek|context", path=~/iso_gen/godot/godot-4.8-stable, …}
 
+# 素材链一条命令：出 4x4 表（Nano）→ 切片（C 内核）→ 素材门禁 → meta.json
+luajit tests/asset.lua gen --name knight --prompt "<4x4 重绘提示词>" --ref <png> --res 1K --out out/asset_knight
+luajit tests/asset.lua check out/asset_knight        # = tests/slice.lua --check
+luajit tests/asset.lua meta  out/asset_knight        # 溯源：prompt / refs md5 / sheet md5
+
+# 素材链分步：4x4 角色表 → 切片（C 内核）+ 素材门禁
+luajit tests/slice.lua <sheet.png> --cols 4 --rows 4 --cell 96x160 --out out/sliced --name knight
+luajit tests/slice.lua --check godot/assets/knight_walk16      # 素材门禁（空白帧/静止帧/脚底对齐）
+luajit tests/slice.lua --selftest                              # 素材门禁判别器自证（好 PASS + 2 坏各自红）
+
+# 编辑器 agent（无界面编辑器，模拟人操作：开场景/看树/改属性/加节点/存盘）
+luajit tests/editor.lua "open:res://main.tscn;tree;get::position;set::position=vec2:11,22;save:res://out_x.tscn"
+# 引擎侧：modules/luajit/lua_script.{h,cpp} 支持 --@tool（is_tool）与编辑器 hint 下的 can_instantiate 门禁；
+#          编 Lua 脚本要跑在编辑器里 → 源码头写 `--@tool` + `--@base SceneTree`
+
 # 互动模式（外部 luajit -e 像玩家一样操控真引擎里的一局）
 luajit tests/live.lua out/live        # 端到端自测（含重放等价断言）
 # 手动：ISO_LIVE=$HOME/iso_gen/live1 godot --path godot &  然后
@@ -185,14 +200,14 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 | **L0 纯 Lua Sim** | `luajit sim/run.lua --script "<词表>" --json` | `sim_hash` / 不变式；玩法逻辑错在这里就停 | 毫秒 |
 | **八层门禁（主闸）** | `luajit tests/gate.lua --script "<词表>" --name demo2` | 一行 JSON：`ok` / `failed_gate` / `exit_code` / `note` | ~8s |
 | 判别器自证 | `luajit tests/selftest.lua` | 7 个坏输入夹具**全红且红在预期那一层** | 数个门禁跑 |
-| 引擎能力探针 | `luajit tests/caps.lua [--json] [--only 名字]` | `pass=25 fail=0 na=2`（27 项真建节点真取像素） | 数十秒 |
+| 探针 | `luajit tests/caps.lua [--json] [--only 名字]` | `pass=25 fail=0 na=2`（27 项真建节点真取像素） | 数十秒 |
 | L2 投影落盘 | `luajit tests/play.lua "<词表>" <outdir> [name]` | `state.json` / `shots/*.png` / `log.txt` | ~10s |
 | **UI 单帧截图** | `iso_game` 工具 `action="shot"`（或脚本里加 `shot:a.png`） | 返回 `shot` 的 png 路径 → 需要时 `read` 图 | |
 | **UI 两图对比** | `iso_game action="diff" a=… b=…`（= `godot --headless --script res://tests/pixdiff.lua`） | `mean/peak/changed_frac/ssim/phash/roi` 六个数字 | ~0.2s |
 | 逐帧录像 | `luajit tests/movie.lua "<词表>" <outdir> [nthumbs]` | `THUMBS OK frames=N` + `thumbs.png`（一次看整段动画） | |
 | **互动模式（真人等价）** | `luajit tests/live.lua out/live`（或 `ISO_LIVE=<dir> godot --path godot` + `luajit -e` 发命令） | `{ok:true, hash==replay_hash}`：外部进程发 `key/act/shot/log/quit` → 引擎跑真回合 → 重放同 hash | ~6s |
 
-**lite 环境里优先用 `iso_game` 工具**（`helper/iso_game.lua`）：`action=gate/sim/selftest/play/shot/diff/movie/caps`，
+**lite 环境里优先用 `iso_game` 工具**（`helper/iso_game.lua`）：`action=gate/sim/selftest/play/shot/diff/movie/caps/asset/slice/assetcheck`，
 返回的就是 `{ok, failed_gate, exit_code, run_id, state, shots, summary, note, log_tail}` 三元组，
 省一次 shell 输出解析；`--json` / 命令行版本是同一件事（同一个脚本，别写第二套）。
 

@@ -599,3 +599,271 @@ json_stringify / print / free / error / Vector2 / Vector3 / Vector2i / Color / N
 - 判断要不要 C：先用 `luajit` 量一遍（现成：`~/iso_gen/godot/perf/simport.lua`，2000 tick：
   `step=1ms`、`state+encode=31ms`、`sha256=9ms`）——**41ms 的 sim 不值得重写**；要 C 的是
   「几十万次循环」那种（像素统计、上千单位的空间查询/寻路）。
+
+### 12.4 已动手：编辑器 agent（`luajit tests/editor.lua`，2026-12-31 实测通过）
+
+**做什么**：让 agent 像人一样操作 Godot 编辑器——开场景、看节点树、读/写节点属性（= Inspector）、
+加/删节点（= 场景树）、存盘。一条命令 → 一行 JSON + 固定退出码：
+
+```bash
+luajit tests/editor.lua "open:res://main.tscn;tree;get::position;set::position=vec2:11,22;add::Node2D:AgentAdded;save:res://out_x.tscn"
+# → EDITOR PASS pass=7 fail=0 ops=7（退出码 0）
+```
+
+**怎么通的路**（为什么它成立）：
+- 入口：`godot --headless --path godot --editor --script res://tests/editor_agent.lua` —— `--script`
+  给的 Lua 脚本（`--@base SceneTree`）**在编辑器进程里当主循环**：`main.cpp` 里 `editor` 分支仍会
+  `memnew(EditorNode)` 挂到 `sml->get_root()`，而 `sml` 就是这个 Lua SceneTree。
+- API：`gs.singleton("EditorInterface")` 直接拿到编辑器单例（`editor/register_editor_types.cpp`
+  注册进 `Engine::Singleton`），于是 `open_scene_from_path` / `get_edited_scene_root` / `save_scene*`
+  都能从 Lua 调；节点读写走已有的 `node.get/set` + `gs.new(Class)` 桥。
+- **必须的引擎补丁**（`modules/luajit/lua_script.{h,cpp}`）：`is_tool()` 读源码里的 `--@tool` 注释，
+  `can_instantiate()` 在 `Engine::is_editor_hint()` 且非 tool 时返回 false（与
+  `GDScript::can_instantiate` 同义）。**不补会怎样**：编辑器打开 main.tscn 就把 main.lua 的
+  `_ready` 跑起来 → `TRACE 未设置` → 游戏脚本 `quit(2)`，编辑器直接死（实测 rc=2）。
+  编辑器 agent 脚本自己写 `--@tool`（+ `--@base SceneTree`）才允许在编辑器里实例化。
+- 词表（`godot/tests/editor_agent.lua`，`;` 分隔，**按 verb 切不按 `:` 切**——值里有 `vec2:1,2`、`res://`）：
+  `open:<path>` / `tree` / `get:<node path>:<prop>` / `set:<node path>:<prop>=<value>` /
+  `add:<parent>:<Class>:<name>`（`add_child` + `set owner` 才写得进 .tscn）/
+  `del:<node path>` / `save` / `save:<res path>`（另存）。node path 相对被编辑场景根，`""` 或 `"."` = 根。
+  - **撤销栈**：`uset:<path>:<prop>=<value>` 与 `set` 同义但走 `EditorInterface.get_editor_undo_redo()`
+    → `create_action("agent: set <prop>", MERGE_DISABLE, null, false, true)` + `add_do_property`
+    + `add_undo_property(旧值)` + `commit_action(true)`；`undo` / `redo` 拿
+    `get_editor_undo_redo().get_history_undo_redo(get_object_history_id(scene_root))` 的 `UndoRedo`
+    调 `undo()/redo()`（**不是** manager 上的 undo——manager 没有 undo 方法）。
+    实测 `uset position=vec2:3,4` → `undo` → `position=vec2:0,0` → `redo` → `vec2:3,4`。
+  - **选中/检视**：`select:<path>` / `sel`（`get_selection().clear()+add_node()` / `get_selected_nodes()`）、
+    `inspect:<path>`（`edit_node()`）。踩坑：`root.get_path_to(n)` 返回 **NodePath 标记表**（真值在 `.path`），
+    直接 `tostring()` 会打出 `table: 0x…`；`sel` 里要 `np.path`。
+  - **编辑器截图**：`shot:<abs png>` = 根视口 `get_texture().get_image().save_png()`。
+    **要 DISPLAY**（`--headless` 下 `get_image()` 为 nil → 返回 `ok=false`，不算失败退出）；
+    实测 `godot --path godot --editor --script res://tests/editor_agent.lua` 出 2560×1381 的编辑器窗口图
+    （2D 视图空场景 —— 因为 main.lua 不是 tool，场景树里的节点都是运行时建的）。
+- 输出：`ED {json}` 一行（`{ok, pass, fail, ops, results:[…]}`）+ 可选 `ED_OUT` 文件；
+  `tests/editor.lua` 是 LuaJIT 包装（像 `tests/caps.lua` 那样跑 godot 并解析 `ED {...}`，用
+  `sim/game/json.lua` 解码，**别用 loadstring 解 JSON**：JSON 的 `:` 不是 Lua 语法）。
+- 副作用（已进 `.gitignore`）：编辑器跑一次会写 `godot/.godot/`、`*.uid`、`assets/*.png.import`；
+  我们的运行时用 `Image.load(globalize_path)` 直读 PNG、不走 import 流水线，所以这些都不入库。
+  **坑**：编辑器还会**重写 `godot/project.godot`**（把我们的注释换成它的模板头、并**删掉
+  `display/window/stretch/mode="disabled"`** 这类它不认识的键）→ 跑完编辑器必须
+  `git checkout godot/project.godot` 还原（或干脆让 project.godot 只留编辑器认识的键）。
+- 判据：`tests/editor.lua` 的 ops 全 ok（`EDITOR PASS`）；改完引擎后 `gate demo2` 仍
+  `ok=true ssim=0.9924 phash_hd=0`、`tests/assert.lua` ASSERT PASS（`can_instantiate` 只在 editor hint
+  里收紧，运行时不受影响）。
+
+### 12.5 素材链实测打通（Nano → 4×4 表 → C 切片 → 素材门禁，2026-12-31）
+
+**走通的那条路（角色形象能锁住）**：SD 那条链锁不住形象（实测 prompt 写 chibi 银甲骑士，
+出来的却是 toonyou 底模的动漫红白女 + 红色 blob 背景）→ 改成 **Nano 出 4×4 接触表**，
+一次调用 16 帧、形象天然一致（同一张图内）。
+
+| 步 | 命令 | 实测 |
+|---|---|---|
+| 1 Nano 出 4×4 表 | `~/iso_flutter/bin/img_nano.sh "<重绘 4x4 表的 prompt>" --ref <SD 16 帧拼的表> --ref <单张角色图> --size 1:1 --res 4K --n 1 --out DIR --prefix knight_sheet` | 4096×4096 PNG、16 个走姿、同一角色、白底（`out/gen_test/nano_sheet4x4.png`）|
+| 2 出 4K 表要的输入 | `godot --headless --path godot --script res://tests/thumbs.lua -- <dir> 16 out.png` | 16 帧 512→4×4 1280 网格（当 `--ref` 用）|
+| 3 切片 | `luajit tests/slice.lua <sheet.png> --out DIR --name knight` | `SLICE OK … cell=96x160 scale=0.1529` |
+| 4 素材门禁 | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 opaque_min=37.8% motion=25.07` |
+
+- **为什么切片要下沉 C**（`native/slice.c` + `godot/ffi_native.lua`，ABI 版本 1→2）：
+  4096² 表 = 16M 像素，逐像素抠白底求包围盒/双线性缩放，Lua 要几秒、C 是 60ms 级。
+  `game_slice_bbox`（白底判定 min(r,g,b)≥bg_thresh=238，16 级软过渡，返回包围盒+不透明像素数）
+  与 `game_slice_frame`（**统一 scale** 缩进 96×160、脚底贴底、水平居中、alpha 加权双线性防白边）。
+  两帧共用同一 scale → 走路不会一帧大一帧小（实测 16 帧 bbox 高 932~974 → 同一个 0.1529）。
+- **素材门禁**（`godot/tests/asset_check.lua` + `tests/slice.lua --check`，判别器自证 = `asset_mutate.lua`）：
+  判据 5 条 —— manifest 的 `frame_count`==帧数 / 每帧尺寸==cell / 非空白（不透明≥1%）/
+  相邻帧有变化（平均差≥0.5）/ 脚底对齐（最低不透明行极差≤1px）。
+  坏夹具实测：`blank:3` → 红在「第 3 帧是空白」，`freeze:4:3` → 红在「第 4→4 帧几乎没变化」，
+  正常目录 → PASS。**这条补上了之前只有 `render_diag.sprites=4`（只证明加载了）的盲区。**
+  一条命令自证：`luajit tests/slice.lua --selftest` → `SLICE SELFTEST PASS (3/3 夹具红在预期那条)`
+  （好目录 PASS + `blank:3` 红在「第 3 帧是空白」+ `freeze:4:3` 红在「几乎没变化」）。
+- **踩过的坑**：
+  1. `Image.create_from_data(..., bytes)` 传 Lua 字符串会当 String（收到 0 字节）→ 必须 `gs.packed("bytes", bytes)`；
+  2. manifest 里的 `file` 存 **basename**（不存绝对路径）——存绝对路径时，把素材目录拷一份再跑坏夹具，
+     会按绝对路径改到**原目录**（实测把好的那套也弄坏了）；目录由调用方拼；
+  3. 引擎里 `FileAccess.open` / `Image.load` 把相对路径按 `res://` 解析 → `tests/slice.lua` 里的目录一律先转绝对路径。
+- 产物：`godot/assets/knight_walk16/`（16 帧 96×160 + manifest.json + `_sheet_4k.png`，16MB）。
+  **已接进 `godot/main.lua`**（2026-12-31）：`load_frames("res://assets/knight_walk16/knight_%d.png", 16)`，
+  拿不到（一帧都读不到）就**回退**老的 `res://assets/knight_walk_%d.png` 4 帧，并打
+  `walk=knight_walk16|legacy4`（落在 `[godot] tick0..N steps=.. sprites=.. walk=..` 那行）。
+  缺素材不崩，和 `ffi_native` 的回退纪律一致。
+- **画面变了（所以 golden 重掷）**：角色从 4 帧换成 16 帧、且是 4K 重绘的骑士（描边更细、脸更清），
+  `gate demo2` 用旧 golden 判 `SSIM=0.9738 < 0.98` → `visual` 红；`--bless` 后
+  `ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`，motion
+  `mean=1.228 peak=171 changed=0.0303`（旧 golden 是 mean=1.858/210/0.0347）。
+  **为什么算合法重掷**：改的是素材本身（4 帧→16 帧 + 重绘），不是去凑渲染参数。
+  回退路径实测（`mv` 走 knight_walk16/ 再跑 gate）：`sprites=4 walk=legacy4`，**能跑不崩**，
+  但 golden 现在是 16 帧素材的，所以回退那条会 `SSIM=0.9771 < 0.98` 判 visual 红——
+  回退的承诺是「缺素材不崩」，不是「仍匹配当前 golden」（要匹配旧图得同时回退 golden）。
+
+### 12.6 素材生成「一条命令」+ meta.json（`tests/asset.lua`，2026-12-31 实测）
+
+**之前的问题**：这条链在文档里是 4 条命令（`img_nano.sh` → 切片 → 门禁 → meta.json），
+每步都要人记参数；meta.json 一直只写在文档里没做——重出一轮就不可比（不知是提示词变了还是参考图换了）。
+现在收敛成一条：
+
+```bash
+luajit tests/asset.lua gen --name knight --prompt "<4x4 表重绘提示词>" \
+    --ref out/gen_test/sd_sheet4x4.png --ref out/gen_test/nano_knight.png --res 4K \
+    --cols 4 --rows 4 --cell 96x160 --out out/asset_knight
+# → ASSET {"ok":true,"step":"done","name":"knight","dir":…,"gen_sec":34,"meta":…/meta.json}
+luajit tests/asset.lua check <dir>     # 素材门禁（= tests/slice.lua --check）
+luajit tests/asset.lua meta  <dir>     # 只看 meta.json
+```
+退出码：0 全绿 / 1 门禁红 / 2 用法错 / 3 出图失败 / 4 切片失败。
+
+- **实测两次**：`--res 4K`（4096²，16 帧，scale=0.1529）与 `--res 1K`（1024²，scale=0.5854，
+  生成 34s）**都过门禁**（1K 那次 `opaque_min=45.7% motion=17.17`）。**1K 就够用**——切到 96×160 时
+  1K 表是放大 0.59×（源格 256px → 96px），4K 表缩小 0.15×；两者肉眼差别在游戏尺寸下几乎看不见，
+  而 1K 图 1.2MB vs 4K 16MB。**默认该用 1K，4K 只在要更大显示尺寸时用。**
+- **meta.json 记什么**（`tests/asset.lua` 写的，回源用）：prompt / model / resolution / size /
+  refs[{path,sha256}]（**参考图 md5**，锁形象的那张换了立刻看得出来）/ sheet{path,bytes,sha256} /
+  slice{cols,rows,cell,ok,gate_ok} / gen_sec / created_at。仓库里的成品
+  `godot/assets/knight_walk16/meta.json` 已补齐（人工写的等价内容）。
+- **已知小坑**：`img_nano.sh` 的产物目录里还留着 `.last_<ts>.json`（它自己的响应存档）；
+  仓库成品那份 `_sheet_4k.png` 16MB —— 以后要走「1K 版」，4K 表可以不入库（git 会把仓库撑大）。
+
+### 12.7 入库纪律：源表不入库（16MB → 332K）
+
+`godot/assets/knight_walk16/` 一开始把 4K 源表 `_sheet_4k.png`（16MB）也放进来。
+按 §12.6 实测「1K 就够用」→ 源表**不入库**，移去 `out/gen_test/nano_sheet4x4.png`（`out/` 已 gitignore），
+`meta.json` 的 `sheet.path/sha256` 指向那里并注明「源表不入库，游戏只读 knight_0..15.png + manifest.json」。
+入库的只有 16 帧 96×160 + `manifest.json` + `meta.json` = **332K**（原来 16MB，-98%）。
+`luajit tests/slice.lua --check godot/assets/knight_walk16` 仍 PASS（门禁只看帧+manifest，不看源表）；
+`gate demo2` 仍 `ssim=1.0000 phash_hd=0`。
+**理由**：帧是从源表切出来的成品，源表只是回源证据（想重切才要）——回源证据放 `out/` 或外部，
+仓库里只留在跑游戏要用的东西。
+
+### 12.8 第二套动作（攻击）也跑通：素材链对「换动作」是可复用的（2026-12-31）
+
+同一条命令，只换提示词：
+```bash
+luajit tests/asset.lua gen --name knight_atk --res 1K \
+    --ref out/gen_test/nano_sheet4x4.png --out out/asset_knight_atk \
+    --prompt "…同角色… 16 帧挥剑：1-4 举剑过顶 / 5-8 劈下 / 9-12 收势 / 13-16 回站…"
+# → ASSET {"ok":true,"step":"done","gen_sec":58,…}   SLICE CHECK PASS frames=16 opaque_min=15.5% motion=22.90
+```
+- 实测 58s、1K 表、16 帧、**同一角色（`--ref` 传上一套的 4×4 表）**，白底，挥剑序列连贯（举→劈→收→回站）。
+- `opaque_min=15.5%`（举剑那几帧人变小/剑变细）——门禁下限 1%，仍 PASS。
+- **门禁补了中位数**（2026-12-31 随后加）：`asset_check.lua` 现在算每帧不透明占比的**中位数** `opaque_median`，
+  判据「中位 < 10% → 红（整张表都是空的/白底没抠掉）」。理由是**最小值只会被单帧拉低、抓不到「整表空」**；
+  输出行变成 `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=41.8% opaque_min=37.8% motion=25.07`（走路那套）
+  与 `opaque_med=18.3% opaque_min=15.5% motion=22.90`（挥剑那套）。中位数把「正常但细」和「整表没内容」分开了。
+- **成品已入库**：`godot/assets/knight_attack16/`（16 帧 96×160 + manifest + meta，200K）——
+  之前只在 `out/asset_knight_atk/`（`out/` 被 gitignore），清一次 out 就没了；现在和走路那套同样规格。
+  `luajit tests/slice.lua --check godot/assets/knight_attack16` → `SLICE CHECK PASS frames=16 cell=96x160
+  opaque_med=18.3% opaque_min=15.5% motion=22.90`。
+- **还没接进 `main.lua`**：`sim_state.units` 里没有攻击相位字段（只有 hp/id/kind/lane/max/side/x/y）。
+  触发口径要等设计决定（§12.10：trace 已透出 `ev`，投影层可按它驱动纯表现量，但「什么时候算在挥剑」
+  是设计决定）。**别在投影层自己编玩法规则**（§2）——所以停在这里。
+
+### 12.9 caps 探针的 flaky 一颗（`physics_area2d`，2026-12-31 修）
+
+**现象**：`luajit tests/caps.lua` 连跑 4 次里 1 次 `CAPS pass=24 fail=1`，
+失败项 `physics_area2d: Area2D 重叠 body 数 = 0`。
+**根因**：探针 `wait(4)` 等的是 **process 帧**（`coroutine.yield()` 回 `_process`），
+而 `Area2D.get_overlapping_bodies()` 的重叠列表在**物理步**里刷新——两者不同步，时机不对就拿到 0。
+**修法**：改成**轮询**（最多 60 帧，拿到 >0 就 break），仍是「真找到重叠才算过」，并把等待帧数写进 detail。
+连跑 4 次 `pass=25 fail=0 na=2`。
+**教训**：`caps.lua` 的判据是要当「换版本第一件事」用的，**flaky 的判据等于没有判据**——
+遇到 `fail=1` 先怀疑探针自己的等待方式（process 帧 vs physics 帧），别急着怀疑引擎。
+
+### 12.10 trace 透出每 tick 的事件（`ev`，2026-12-31；不改哈希、不改玩法）
+
+**为什么**：攻击动画要接进 `main.lua` 时卡在「攻击相位从哪来」——`sim_state.units` 只有
+`{hp,id,kind,lane,max,side,x,y}`，`events` 又没进 trace，投影层看不到「哪一 tick 发生了什么」，
+只能自己编规则（违反 AGENTS.md §2）。先做**零风险那一半**：把 sim 的事件时间线透进 trace。
+
+`sim/run.lua` 的 `emit_trace` 现在多写一个字段 `ev`（自上一行以来新增的事件，每条自带 `t`/`e`/`id`）：
+
+```json
+{"tick":6,"sim_state":{…},"sim_hash":"…","ev":[{"e":"pick","id":-1,"t":5}]}
+```
+
+- **哈希不含它**：`M:hash()` 只覆盖 `json.encode(self:state())`（`sim.lua`），所以 `sim_hash` 与
+  门禁结果逐位不变——`gate demo2` 仍 `ok=true ssim=1.0000 phash_hd=0 motion mean=1.228 peak=171`
+  （与加 `ev` 前同一行数字）。
+- **`t` 才是发生时刻**：`pick`/`ult` 这类动作在 flush 之前发生（`g:act` 之后不立刻 emit），
+  所以它出现在**下一行** trace 里，但 `ev[].t` 记的是真正那个 tick（如 tick 6 那行里的 `t:5`）。
+  消费方**一律按 `t` 取，别看行号**。
+- **下一步（留给决定）**：攻击动画的相位要么给 sim 加「单位正在攻击」的概念（改 `state` → 改 `sim_hash`
+  → 全套 golden 重掷），要么由投影层按 `ev`（`pick/ult/whirl/kill`）驱动的**纯表现量**触发
+  （不动哈希，但「什么时候算挥剑」是个设计决定）。**在决定之前不许在投影层自编规则。**
+
+### 12.11 lite 工具也覆盖素材链（`helper/iso_game.lua`：asset/slice/assetcheck）
+
+之前 `iso_game` 只有 gate/sim/selftest/play/shot/diff/movie/caps —— 素材链的入口仍是「去敲 shell」。
+补三个 action，agent 一次调用就拿三元组：
+
+| action | 参数 | 实测返回 |
+|---|---|---|
+| `assetcheck` | `dir` | `{"ok":true,"exit_code":0,"report":"SLICE CHECK PASS frames=16 cell=96x160 opaque_med=41.8% …"}` |
+| `slice` | `sheet` `name` `out` `cell` `cols` `rows` | `{"ok":true,"exit_code":0,"slice":"SLICE OK … scale=0.3750","gate":"SLICE CHECK PASS … opaque_med=18.3% …"}` |
+| `asset` | `name` `prompt` `refs` `res` `out` | 出表→切片→门禁→meta.json，返回 `ASSET {ok,step,dir,sheet,gen_sec,meta}` |
+
+`asset` 缺 `prompt` 时返回 `{"ok":false,"step":"usage"}`（不许静默出图）。
+
+### 12.12 本轮（素材链）收工回归总表（2026-12-31，全绿）
+
+| 判据 | 命令 | 结果 |
+|---|---|---|
+| 八层门禁 | `luajit tests/gate.lua --script "right:60;pick;wait:60;ult;whirl;wait:120;pick;ult;wait:120" --name demo2` | `ok=true` `ssim=1.0000 phash_hd=0 roi_hud=1.0 roi_board=1.0`，motion `mean=1.228 peak=171` |
+| 判别器自证 | `luajit tests/selftest.lua` | 6/6 坏夹具红在预期层，`SELFTEST PASS` |
+| 引擎能力探针 | `luajit tests/caps.lua` | `pass=25 fail=0 na=2 total=27`（修掉 `physics_area2d` 的 flaky 后 4 连跑稳定，§12.9） |
+| 互动模式 | `luajit tests/live.lua out/live17` | `ok=true`，`hash==replay_hash`（新素材下仍成立） |
+| 录像 | `luajit tests/movie.lua "right:30;wait:30" out/mov16 6` | `THUMBS OK frames=61` |
+| 素材门禁 | `luajit tests/slice.lua --check godot/assets/knight_walk16` | `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=41.8% opaque_min=37.8% motion=25.07` |
+| 素材门禁自证 | `luajit tests/slice.lua --selftest` | `SLICE SELFTEST PASS (3/3)` |
+| 编辑器 agent | `luajit tests/editor.lua "open:res://main.tscn;tree"` | `EDITOR PASS pass=2 fail=0` |
+
+**本轮交付清单（未提交）**：`godot/main.lua`（16 帧素材 + 回退 4 帧，日志带 `walk=`）、
+`native/slice.c` + `native/{build.sh,pixdiff.c}`（ABI 2）、`godot/ffi_native.lua`（slice_bbox/slice_frame）、
+`godot/tests/{slice,asset_check,asset_mutate}.lua`、`tests/{slice,asset}.lua`、
+`godot/assets/knight_walk16/`（332K）、`sim/run.lua`（trace 带 `ev`，§12.10）、
+`godot/tests/caps.lua`（physics_area2d 轮询）、`helper/iso_game.lua`（asset/slice/assetcheck）、
+`test/golden/demo2.png`（因换素材重掷）、文档（AGENTS/README/design §12.5–12.12）。
+
+**两件等用户拍板的**：① 攻击动画接进 `main.lua` 的触发口径（sim 加字段 vs 投影层按 `ev` 驱动表现量）；
+② 是否提交（用户说 push 才提交）。
+
+### 12.13 `asset.lua install`：切片成品装进游戏目录（2026-12-31；把两次手工 cp 收成一条命令）
+
+**为什么**：切片产物先落 `out/`（被 gitignore）。把它装进 `godot/assets/<…>/` 这一步我之前是
+**手工 cp 16 张 png + cp manifest.json + 用 python 手写 meta.json**——干了两次，第二次还得手抄门禁那行字符串。
+按 AGENTS §8「一条命令 → 一行 JSON」的要求，这步本该是命令。
+
+```bash
+luajit tests/asset.lua install out/asset_knight_atk --dest godot/assets/knight_attack16
+# ASSET {"ok":true,"step":"install","frames":16,"dir":"…/knight_attack16",
+#         "gate":"SLICE CHECK PASS frames=16 cell=96x160 opaque_med=18.3% opaque_min=15.5% motion=22.90"}
+```
+
+- **做什么**：拷 `manifest.frames` 里的每一帧（缺帧就红）→ 拷 `manifest.json` → 从源 `meta.json`
+  继承 prompt/model/resolution/refs/sheet → **对目标目录立刻跑素材门禁并把结果写进 meta.gate**。
+- **`--dest` 必须显式给**（不给就 usage 红）：manifest 的 `name` 是**动作名**（`knight` / `knight_atk`），
+  目录名是**角色+动作+帧数**（`knight_walk16` / `knight_attack16`）——两者不是一回事，猜必错（第一版我按
+  `man.name .. "16"` 猜，走路那套会落成 `godot/assets/knight16`，是错的，改成必填）。
+- **实测**：`install out/asset_knight_atk --dest godot/assets/knight_attack16` → ok、16 帧 md5 与手工那批逐个相同、
+  门禁 PASS（`opaque_med=18.3%`），meta 的 `sheet.path/bytes/sha256` 指向 `out/`（源表不入库，§12.7）。
+- **它不负责**「接进 `main.lua`」（meta 里留 `wired_into_game:false`，接不接是设计决定，§12.8）。
+
+### 12.14 挥剑总算接进画面了：走「投影层按 trace 的 `ev` 驱动纯表现量」那条路（2026-12-31）
+
+§12.8 卡住的问题（攻击相位从哪来）选了**不改 sim_hash 的那条**：`sim/run.lua` 已经把事件按 `ev` 透进
+trace（§12.10），投影层照它播挥剑帧即可。**sim 一行没动 → sim_hash / 门禁数字一位没变。**
+
+怎么做的（`godot/main.lua`）：
+- 开局加载 `res://assets/knight_attack16/knight_atk_%d.png` 16 帧 → `atk_frames`（`SpriteFrames`，`loop=false`）；
+  **加载不到就 `atk_frames=nil`，整段挥剑逻辑跳过**（回退 = 只有圆点，不崩；实测把目录改名后仍 `play` 成功）。
+- 读 trace 时把 `ev[].e` 按 **`ev[].t`** 归到 `evs_at[tick]`（不是按行号——§12.10 那个坑）。
+- 每帧投影：`st.tick` 往前数 16 tick 内有 `ult`/`whirl` → 那 16 tick 播 `slash_spr`，帧号 = `st.tick - start`；
+  同时**把蓝圆点 `visible=false`**（否则圆环盖在骑士脸上，看不清；挥剑结束再 `visible=true`）。
+- `render_diag` 多两个探针：`nslash`（放了几次挥剑）、`atkframes`（加载到几帧）——**不是哈希的一部分**。
+
+实测：`gate demo2` → `ok=true ssim=1.0000 phash_hd=0 roi 全 1.0`、`motion mean=1.228 peak=171`（与改前同）；
+`gate_final.json` 的 `render_diag`：`nslash=2 atkframes=16`（脚本里两次 `ult`）；
+`tests/movie.lua "wait:60;pick;ult;wait:14"` 的 `thumbs.png` 能看到最后两格是骑士挥剑帧。
+单帧特写：`luajit tests/play.lua "wait:60;pick;ult;wait:6;shot:swing.png" out/swingprobe2`。
+
+**为什么是「纯表现量」而不是给 sim 加字段**：加字段要改 `sim_state` → 改 `sim_hash` → 全套 golden 重掷，
+而挥剑纯属表现（不影响任何玩法判定）。**注意纪律**：这里没有发明任何规则——「谁在挥剑」完全由
+sim 已有的 `ult`/`whirl` 事件决定，投影层只负责「放哪 16 帧」。

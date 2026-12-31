@@ -26,15 +26,21 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
 | `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
 | `luajit tests/caps.lua [--json] [--only 名字]` | **引擎能力探针**（27 项真跑，要有 DISPLAY）：shader/2D 光照遮挡/Camera2D/音频总线/物理/寻路/GUI/i18n/网络…；`pass=25 fail=0 na=2`（na=本机缺设备：TTS 无 speech-dispatcher、无 MIDI） |
+| `luajit tests/asset.lua gen --name N --prompt "…" --ref <png> --res 1K` | **素材**：出 4×4 角色表（Nano）→ 切片 → 素材门禁 → `meta.json`（溯源：prompt/refs/sheet sha256） |
+| `luajit tests/asset.lua install <srcdir> --dest godot/assets/<d>` | 切片成品装进游戏目录（拷帧 + manifest + 继承 meta + **立刻对目标跑素材门禁**）；`--dest` 必填（动作名≠目录名） |
+| `luajit tests/slice.lua <sheet.png> … / --check <dir>` | **切片 + 素材门禁**：白底抠透明/统一缩放/脚底对齐；门禁 5 条判据（帧数·尺寸·非空白·相邻帧有变化·脚底对齐），坏夹具自证 `godot/tests/asset_mutate.lua` |
+| `luajit tests/editor.lua "<ops>"` | 编辑器 agent（无界面编辑器：开场景/看树/改属性/存盘） |
+| `luajit tests/live.lua out/live` | 互动模式端到端自测（外部进程发 `key/act/shot` → 引擎跑真回合 → 回放同 hash） |
 | `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|shot\|diff\|movie}`）拿到三元组；`shot` 出单帧 png，`diff` 给两图的 mean/peak/changed_frac/ssim/phash/roi |
 
 产物统一落 `out/run_<run_id>/`（`gate_final.json`/`gate_last.json`/`gate_a.png`/`gate_b.png`/`trace.jsonl`/`plan.json`/`log.txt`），只保留最近 10 次。
 
-目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（Sim 入口）· `godot/`（**main.lua** 薄投影 + player_dot.lua + tests/{assert,pixdiff,api_check,thumbs,caps}.lua 探针）· `tests/{gate,play,movie,selftest,caps}.lua` · `test/golden/`。**仓库里已无 `.gd` 文件**（GDScript 全退场）
+目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（Sim 入口）· `godot/`（**main.lua** 薄投影 + player_dot.lua + tests/{assert,pixdiff,api_check,thumbs,caps}.lua 探针）· `tests/{gate,play,movie,selftest,caps,asset,slice,editor,live}.lua` · `test/golden/`。**仓库里已无 `.gd` 文件**（GDScript 全退场）
 
 **引擎在哪**：渲染跑**自编的分叉二进制** `~/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64`（源码 `~/iso_gen/godot/godot-4.8-stable`，多了一个 `modules/luajit`）；官方二进制 `~/godot/Godot_v4.8-stable_linux.x86_64` 仍在盘上做对照。**游戏的 L2 脚本是 LuaJIT，不是 GDScript**（见下）。
 
-**大量纯计算下沉 C（`native/`）**：`./native/build.sh` → `native/libgame_native.so`，Lua 侧经 `godot/ffi_native.lua`（唯一 `ffi.cdef`/`ffi.load` 点）调用；拿不到 `.so` 就回退纯 Lua（`pcall(require,"ffi_native")` → nil）。分工：**碰 Godot 对象的热点归 fork 的 bridge**（FFI 摸不到引擎 C++ 对象），**纯数值计算归 `native/*.c`**。已落地 `native/pixdiff.c`（pixdiff 的像素统计，640×360 一对图 0.353s → 0.167s，输出逐字节相同）。C 里不许 `-ffast-math` / `rand` / 时间（确定性）。
+**大量纯计算下沉 C（`native/`）**：`./native/build.sh` → `native/libgame_native.so`，Lua 侧经 `godot/ffi_native.lua`（唯一 `ffi.cdef`/`ffi.load` 点）调用；拿不到 `.so` 就回退纯 Lua（`pcall(require,"ffi_native")` → nil）。分工：**碰 Godot 对象的热点归 fork 的 bridge**（FFI 摸不到引擎 C++ 对象），**纯数值计算归 `native/*.c`**。已落地 `native/pixdiff.c`（pixdiff 的像素统计，640×360 一对图 0.353s → 0.167s，输出逐字节相同）
+与 `native/slice.c`（精灵表切片：白底抠透明+包围盒+统一缩放+alpha 加权双线性，4096² 表 16M 像素在 Lua 要几秒、C 里 60ms 级；`ffi_native` ABI=2）。C 里不许 `-ffast-math` / `rand` / 时间（确定性）。
 
 **LuaJIT 内嵌（`modules/luajit`，ScriptLanguage）**：分叉引擎里注册了 `LuaLanguage`（`get_extension()="lua"`），所以
 `.tscn` 里 `script = ExtResource("main.lua")` 直接就能挂 Lua；`_ready/_process/_physics_process/_notification/_draw`
@@ -50,7 +56,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `gs.connect(obj,"sig",fn)` | Lua 函数当 Callable 接信号 |
 | `gs.json_parse/json_stringify` | trace/state 的 JSON（空数组、`null`（`NULL` 哨兵）都原样往返） |
 | `gs.Vector2/Vector3/Vector2i/Color/NodePath` | 值类型（tagged table） |
-| `gs.bytes_from_string(s)` | 原始字节 → `PackedByteArray`（程序生成 PCM） |
+| `gs.bytes_from_string(s)` / `gs.packed("bytes", s)` | 原始字节 → `PackedByteArray`（程序生成 PCM / `Image.create_from_data`——**给 Lua 字符串会被当 String，收到 0 字节**） |
 
 重编：`cd ~/iso_gen/godot/godot-4.8-stable && scons -j6 platform=linuxbsd target=editor debug_symbols=no linker=mold accesskit=no`（改模块 12s）。
 `godot/tests/*.lua` 全是 Lua 探针（pixdiff/api_check/thumbs/caps/assert），**已无 `.gd`**；GDScript 从仓库退场（引擎仍支持，但我们不用）。
@@ -68,6 +74,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `GPUParticles2D` + `ParticleProcessMaterial` | 技能/击杀爆点（`use_fixed_seed=true`，可复现；`render_diag.nparts/npops` 计数） |
 | `AudioStreamPlayer` + `AudioStreamWAV` | 刷波/击杀音（程序生成 PCM；`ISO_AUDIO=0` 可关） |
 | `CanvasLayer` + `Label` | HUD |
+| `AnimatedSprite2D`（第二套 16 帧挥剑素材） | 玩家挥剑：trace 的 `ev`（`ult`/`whirl`，按 `ev.t`）驱动，纯表现量、不改 `sim_hash`；`render_diag.nslash/nframes` 可查 |
 
 `godot/player_dot.lua` 是玩家圆点+选中环的子节点（父节点的 `_draw` 会被 TileMapLayer 盖住）。
 
@@ -140,20 +147,36 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 - **门禁七层**：sim 断言 / 回放一致性 / 日志 / 帧到齐+事件窗口 / 动效阈值 / 状态不变式 / 视觉容差（SSIM+pHash+ROI，替代逐字节 golden）。
 - **崩溃隔离**：每次调用独立子进程 + 硬超时（断言 15s / 截帧 60s / movie 120s）+ `setsid` 杀进程组。
 
-## 素材生成链路（design.md §10）
+## 素材生成链路（design.md §10 / §12.5–12.7，2026-12-31 实测）
 
+**一条命令**（出 4×4 角色表 → 切片 → 素材门禁 → 写 meta.json）：
+
+```bash
+luajit tests/asset.lua gen --name knight --prompt "<4x4 表重绘提示词>" \
+    --ref <姿势/形象参考图.png> --res 1K --out out/asset_knight
+luajit tests/asset.lua check out/asset_knight     # 素材门禁（= tests/slice.lua --check）
+luajit tests/asset.lua meta  out/asset_knight     # 溯源：prompt / refs sha256 / sheet sha256
 ```
-关键帧：bin/img_nano.sh "<prompt>" --ref <角色参考图> --size 1:1 --res 4K   # Google AI (Nano Banana)
-动态：  dw_anim.sh  → /opt/static_comfyui/anim.sh                          # SD + AnimateDiff + OpenPose ControlNet + LoRA
-后处理：cutout → split_grid(4×4) → align_head → pack_sprites(atlas) → frames_to_gif   # StaticPy ELF
-```
 
-两条顺序**别搞反**：
-- **受控动作**（走 / 攻击 / 大招）：动画模型先定动作帧 → 4×4 接触表 → Google AI 用该姿势表 `--ref` 一次重绘整张高清精灵图；
-- **轻微运动**（呼吸 / 水面 / 旗帜）：关键帧 Google AI 出图 → `sd-cli -M vid_gen` 图生视频（不接 ControlNet）。
+| 步 | 干什么 | 实测 |
+|---|---|---|
+| 1 出表 | `~/iso_flutter/bin/img_nano.sh "<prompt>" --ref <png>… --size 1:1 --res 1K --n 1` | 34s，1024²，16 个走姿**同一角色** |
+| 2 切片 | `luajit tests/slice.lua <sheet.png> [--cell 96x160 --pad 4 --bg 238 --out DIR --name N]` | `SLICE OK … scale=0.5854`（白底抠透明、统一缩放、脚底对齐、水平居中） |
+| 3 门禁 | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 opaque_min=45.7% motion=17.17` |
+| 4 回源 | `out/…/meta.json` | prompt / model / refs{sha256} / sheet{sha256} / slice 参数 |
 
-本仓库的 GIF 就是这条链路的产物：`knight_big.gif`、`knight_small_left.gif`、`viking_walk_*.gif`、`diffwalk_arm2_*.gif`（全部 512×512 / 16 帧）。
-规格核对：`identify -format "%wx%h %n帧" <file>.gif`。
+要点（每条都是实测结论，别反着改）：
+- **默认用 `--res 1K`**：1K 表切片后过门禁，游戏尺寸下与 4K 肉眼无差；4K 表 16MB 纯撑仓库。
+- **源表不入库**：入库只有 16 帧 96×160 + `manifest.json` + `meta.json`（`godot/assets/knight_walk16/`，332K）。
+- **切片下沉 C**（`native/slice.c` + `godot/ffi_native.lua`，ABI=2）：4096²=16M 像素逐像素抠底在 Lua 要几秒。
+- **素材门禁** 5 条判据（帧数 / 尺寸==cell / 非空白≥1% / 相邻帧平均差≥0.5 / 脚底最低不透明行极差≤1px），
+  判别器自证 `godot/tests/asset_mutate.lua -- <dir> blank:3|freeze:4:3`（各自红在预期那条）。
+- **SD/AnimateDiff 那条链锁不住角色形象**（prompt 点 chibi 骑士，出的是 toonyou 底模动漫女 + 红 blob）；
+  要锁形象只有 Nano `--ref` 一条路（本机缺 IP-Adapter 权重，未验）。SD 只用来出**姿势骨架**。
+- **轻微运动**（呼吸 / 水面 / 旗帜）另有路子：关键帧 → 图生视频（不接 ControlNet）。
+
+两条顺序**别搞反**：受控动作（走 / 攻击 / 大招）= 动画定姿势 → 4×4 接触表 → 出图锁形象 → 切片；
+轻微运动 = 关键帧 → 图生视频。本仓库成品见 `godot/assets/knight_walk16/`（游戏在读）。
 
 ## 注意
 

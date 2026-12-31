@@ -9,11 +9,22 @@ M.schema = {
     .. "sim=只跑 L0 纯 Lua Sim（毫秒级）；selftest=6 个坏输入夹具自证；play=落 trace/plan 给 Godot 投影；"
     .. "shot=单帧截图（返回 png 路径）；diff=两张图对比（mean/peak/changed_frac/ssim/phash/roi）；movie=逐帧录像+缩略图网格。"
     .. "caps=Godot 能力探针（27 项真跑：shader/2D 光照遮挡/相机/音频总线/物理/寻路/GUI/i18n…，返回 {pass,fail,na,results}）；"
+    .. "asset=素材链一条命令（出 4x4 表→切片→素材门禁→meta.json，参数 prompt/name/refs/res）；"
+    .. "slice=只切片一张精灵表 + 素材门禁（参数 sheet/cols/rows/cell/name/out）；"
+    .. "assetcheck=素材门禁（参数 dir）；"
     .. "script 用 §4.1 词表：right:N/wait:N/goto:X,Y/pick/ult/whirl/state:P/shot:P/quit。",
   parameters = {
     type = "object",
     properties = {
-      action = { type = "string", enum = { "gate", "sim", "selftest", "play", "shot", "diff", "movie", "caps" }, description = "默认 gate" },
+      action = { type = "string", enum = { "gate", "sim", "selftest", "play", "shot", "diff", "movie", "caps", "asset", "slice", "assetcheck" }, description = "默认 gate" },
+      sheet = { type = "string", description = "slice：精灵表 png（绝对路径或相对仓库根）" },
+      prompt = { type = "string", description = "asset：4x4 角色表的重绘提示词" },
+      refs = { type = "array", items = { type = "string" }, description = "asset：参考图路径（--ref，锁形象要传）" },
+      res = { type = "string", description = "asset：分辨率 1K（默认，够用）/4K" },
+      dir = { type = "string", description = "assetcheck：素材目录" },
+      cols = { type = "number", description = "slice：列数（默认 4）" },
+      rows = { type = "number", description = "slice：行数（默认 4）" },
+      cell = { type = "string", description = "slice：每格尺寸，如 96x160" },
       a = { type = "string", description = "diff：第一张图路径" },
       b = { type = "string", description = "diff：第二张图路径" },
       script = { type = "string", description = "输入脚本，如 \"right:60;pick;wait:60;ult;wait:80\"（默认 wait:60）" },
@@ -105,6 +116,49 @@ function M.run(args, env)
       return string.format('{"ok":false,"failed_gate":"diff","exit_code":%d,"log_tail":%s}', rc, q(out:sub(-1500)))
     end
     return '{"ok":true,"exit_code":0,"diff":' .. js .. '}'
+  end
+
+  -- asset：素材链一条命令（出 4x4 表 → 切片 → 素材门禁 → meta.json）
+  if action == "asset" then
+    local nm = args.name or "sprite"
+    local parts = { "luajit tests/asset.lua gen", "--name", q(nm) }
+    if args.prompt and args.prompt ~= "" then parts[#parts + 1] = "--prompt " .. q(args.prompt) end
+    for _, r in ipairs(args.refs or {}) do parts[#parts + 1] = "--ref " .. q(r) end
+    parts[#parts + 1] = "--res " .. q(args.res or "1K")
+    if args.out and args.out ~= "" then parts[#parts + 1] = "--out " .. q(args.out) end
+    local rc, out = run(table.concat(parts, " "), cwd)
+    local line = out:match("ASSET (%b{})")
+    if not line then
+      return string.format('{"ok":false,"failed_gate":"asset","exit_code":%d,"log_tail":%s}', rc, q(out:sub(-2000)))
+    end
+    return line
+  end
+
+  -- slice：只切一张精灵表 + 素材门禁
+  if action == "slice" then
+    if not args.sheet or args.sheet == "" then
+      return '{"ok":false,"failed_gate":"slice","note":"slice 需要 sheet（精灵表 png）"}'
+    end
+    local parts = { "luajit tests/slice.lua", q(args.sheet) }
+    parts[#parts + 1] = "--cols " .. tostring(args.cols or 4)
+    parts[#parts + 1] = "--rows " .. tostring(args.rows or 4)
+    if args.cell and args.cell ~= "" then parts[#parts + 1] = "--cell " .. q(args.cell) end
+    if args.name and args.name ~= "" then parts[#parts + 1] = "--name " .. q(args.name) end
+    if args.out and args.out ~= "" then parts[#parts + 1] = "--out " .. q(args.out) end
+    local rc, out = run(table.concat(parts, " "), cwd)
+    local okline = out:match("(SLICE OK[^\n]*)") or ""
+    local gateline = out:match("(SLICE CHECK PASS[^\n]*)") or ""
+    return string.format('{"ok":%s,"exit_code":%d,"slice":%s,"gate":%s,"note":%s}',
+      (rc == 0 and gateline ~= "") and "true" or "false", rc, q(okline), q(gateline), q(out:sub(-1200)))
+  end
+
+  -- assetcheck：素材门禁
+  if action == "assetcheck" then
+    local d = args.dir or args.out or ""
+    if d == "" then return '{"ok":false,"failed_gate":"assetcheck","note":"assetcheck 需要 dir"}'; end
+    local rc, out = run(string.format("luajit tests/asset.lua check %s", q(d)), cwd)
+    return string.format('{"ok":%s,"exit_code":%d,"report":%s}',
+      rc == 0 and "true" or "false", rc, q(out))
   end
 
   -- gate

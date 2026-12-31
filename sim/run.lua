@@ -36,9 +36,18 @@ local trace_f = nil
 if o.trace_out ~= "" then
   trace_f = assert(io.open(o.trace_out, "w"))
 end
+-- 每 tick 的 trace 行：sim_state + sim_hash（哈希只覆盖 sim_state，见 sim.lua 的 M:hash）
+-- 额外带 ev：自上一行以来新增的事件（每条自带 t/e，t 才是它真正发生的 tick）。
+-- **只是透出探针数据，不参与哈希、不改玩法**——投影层要「哪一 tick 发生了什么」不必再靠 plan 配对。
+local ev_sent = 0
 local function emit_trace()
   if not trace_f then return end
-  trace_f:write(json.encode({ tick = g.tick, sim_state = g:state(), sim_hash = g:hash() }), "\n")
+  local evs = json.array()
+  for i = ev_sent + 1, #g.events do
+    evs[#evs + 1] = g.events[i]
+  end
+  ev_sent = #g.events
+  trace_f:write(json.encode({ tick = g.tick, sim_state = g:state(), sim_hash = g:hash(), ev = evs }), "\n")
 end
 emit_trace()   -- tick 0 初始态：trace 覆盖 0..N，渲染侧按 tick 下标直接取
 

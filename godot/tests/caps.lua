@@ -563,9 +563,16 @@ function P.physics_area2d()
 	acs.shape = arect
 	area.add_child(acs)
 	root.add_child(area)
-	wait(4)
-	local n = #area.get_overlapping_bodies()
-	return { ok = n > 0, detail = string.format("Area2D 重叠 body 数 = %d", n) }
+	-- 轮询而不是死等 4 帧：Area2D 的重叠列表在**物理步**里刷新，而这里的 yield 是 process 帧，
+	-- 两者不同步 → 实测约 1/4 次拿到 0（flaky）。上限 60 帧兜底，仍是「真找到重叠才算过」。
+	local n, waited = 0, 0
+	for i = 1, 60 do
+		wait(1)
+		waited = i
+		n = #area.get_overlapping_bodies()
+		if n > 0 then break end
+	end
+	return { ok = n > 0, detail = string.format("Area2D 重叠 body 数 = %d（等了 %d 帧）", n, waited) }
 end
 
 function P.physics_characterbody2d()

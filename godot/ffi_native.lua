@@ -62,10 +62,15 @@ local function try_load()
 		int game_pixdiff_stats(const uint8_t *da, const uint8_t *db, int w, int h,
 			int x0, int y0, int x1, int y1, double *out);
 		double *game_pixdiff_buf(void);
+		int game_slice_bbox(const uint8_t *src, int sw, int sh, int cols, int rows, int idx,
+			int bg_thresh, int *out);
+		int game_slice_frame(const uint8_t *src, int sw, int sh, int bg_thresh,
+			int bx0, int by0, int bx1, int by1,
+			int out_w, int out_h, double scale, int bottom_pad, uint8_t *dst);
 	]]
 	-- ABI 版本对不上就当没加载（宁可用慢的 Lua，也不要错的结果）
 	local ver = lib.game_native_version()
-	if ver ~= 1 then
+	if ver ~= 2 then
 		return nil, "abi mismatch: " .. tostring(ver)
 	end
 	return { ffi = ffi, lib = lib }
@@ -95,6 +100,32 @@ function M.pixdiff_stats(da, db, w, h, x0, y0, x1, y1)
 		return nil
 	end
 	return { mean = out[0], changed_frac = out[1], ssim = out[2], peak = out[3] }
+end
+
+-- 精灵表切片：一格的白底抠掉后的包围盒 {x0,y0,x1,y1,opaque}；空/非法返回 nil
+local bbox_out = ffi.new("int[5]")
+function M.slice_bbox(src, sw, sh, cols, rows, idx, bg_thresh)
+	local p = ffi.cast("const uint8_t *", src)
+	local rc = lib.game_slice_bbox(p, sw, sh, cols, rows, idx, bg_thresh or 238, bbox_out)
+	ffi.gc(p, nil)
+	if rc == 0 then
+		return nil
+	end
+	return { bbox_out[0], bbox_out[1], bbox_out[2], bbox_out[3], bbox_out[4] }
+end
+
+-- 把一格按包围盒缩进 out_w x out_h（统一 scale，脚底对齐，水平居中）→ 返回 RGBA8 Lua 字符串
+function M.slice_frame(src, sw, sh, bg_thresh, bx0, by0, bx1, by1, out_w, out_h, scale, bottom_pad)
+	local n = out_w * out_h * 4
+	local dst = ffi.new("uint8_t[?]", n)
+	local p = ffi.cast("const uint8_t *", src)
+	local rc = lib.game_slice_frame(p, sw, sh, bg_thresh or 238, bx0, by0, bx1, by1,
+		out_w, out_h, scale, bottom_pad or 0, dst)
+	ffi.gc(p, nil)
+	if rc == 0 then
+		return nil
+	end
+	return ffi.string(dst, n)
 end
 
 M.version = lib.game_native_version()

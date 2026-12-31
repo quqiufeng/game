@@ -1,0 +1,35 @@
+{
+ "created_at": 1798726489,
+ "gate": {
+  "cmd": "luajit tests/slice.lua --check /home/quqiufeng/Desktop/game/godot/assets/knight_attack16",
+  "result": "SLICE CHECK PASS frames=16 cell=96x160 opaque_med=18.3% opaque_min=15.5% motion=22.90"
+ },
+ "installed_from": "/home/quqiufeng/Desktop/game/out/asset_knight_atk",
+ "model": "gemini-nano-banana-2.1",
+ "name": "knight_atk",
+ "prompt": "Using the same character as the reference (a cute chibi knight: closed silver helmet with a big blue plume, blue and silver plate armor, brown leather boots), draw a 4x4 grid sprite sheet (16 equal cells, one full-body figure per cell, side view facing right, same scale, same foot baseline, centered, plain pure white background in every cell) showing a 16-frame sword-swing attack animation in row-major order: frames 1-4 raise the sword overhead, frames 5-8 swing it down, frames 9-12 follow-through with the sword low, frames 13-16 recover to standing. The knight holds a plain steel longsword in both hands. Clean thick outlines, flat colors, crisp edges. No text, no labels, no borders, no grid lines, no shadows, no extra characters.",
+ "refs": [
+  {
+   "path": "/home/quqiufeng/Desktop/game/out/gen_test/nano_sheet4x4.png",
+   "sha256": "0be5139926f862623770f99c63988f1dc86ff678b6d5019a3d91c05529b62efe"
+  }
+ ],
+ "resolution": "1K",
+ "sheet": {
+  "bytes": 1194489,
+  "note": "源表不入库（out/ 已 gitignore）；游戏只读帧 + manifest.json",
+  "path": "/home/quqiufeng/Desktop/game/out/asset_knight_atk/nano/knight_atk_20261231_221351_1.png",
+  "sha256": "73fa4e215d7ad7772167db87a14d091ac81500a2f1e5e6ef93a5405a1ba3d629"
+ },
+ "size": "1:1",
+ "slice": {
+  "bg": 238,
+  "cell": "96x160",
+  "cols": 4,
+  "pad": 4,
+  "rows": 4,
+  "scale": 0.375
+ },
+ "wired_into_game": true,
+ "wired_note": "godot/main.lua：trace 的 ev（ult/whirl，按 ev.t 归位）触发 16 帧挥剑（slash_spr，纯表现量，不改 sim_hash）；加载不到就跳过"
+}
