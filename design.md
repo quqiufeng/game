@@ -347,7 +347,7 @@ luajit -e 'print(require("json").decode(io.open(os.getenv("HOME").."/iso_gen/liv
 ### 10.2 关键帧：Google AI 出图（Nano Banana）
 
 ```
-bin/img_nano.sh "<prompt>" --ref <同一张角色参考图> --size 1:1 --res 4K --out ~/iso_gen/nano --prefix knight
+tools/img_nano.sh "<prompt>" --ref <同一张角色参考图> --size 1:1 --res 4K --out ~/iso_gen/nano --prefix knight
 ```
 - 模型 `gemini-nano-banana-2.1`（走 apimart.ai；密钥 `~/.env: APIMART_API_KEY`）
 - **`--ref` 必传且全程同一张**（不传 → 形象漂移、跨帧对不上、钱白花）
@@ -659,7 +659,7 @@ luajit tests/editor.lua "open:res://main.tscn;tree;get::position;set::position=v
 
 | 步 | 命令 | 实测 |
 |---|---|---|
-| 1 Nano 出 4×4 表 | `~/iso_flutter/bin/img_nano.sh "<重绘 4x4 表的 prompt>" --ref <SD 16 帧拼的表> --ref <单张角色图> --size 1:1 --res 4K --n 1 --out DIR --prefix knight_sheet` | 4096×4096 PNG、16 个走姿、同一角色、白底（`out/gen_test/nano_sheet4x4.png`）|
+| 1 Nano 出 4×4 表 | `tools/img_nano.sh "<重绘 4x4 表的 prompt>" --ref <SD 16 帧拼的表> --ref <单张角色图> --size 1:1 --res 4K --n 1 --out DIR --prefix knight_sheet` | 4096×4096 PNG、16 个走姿、同一角色、白底（`out/gen_test/nano_sheet4x4.png`）|
 | 2 出 4K 表要的输入 | `godot --headless --path godot --script res://tests/thumbs.lua -- <dir> 16 out.png` | 16 帧 512→4×4 1280 网格（当 `--ref` 用）|
 | 3 切片 | `luajit tests/slice.lua <sheet.png> --out DIR --name knight` | `SLICE OK … cell=96x160 scale=0.1529` |
 | 4 素材门禁 | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 opaque_min=37.8% motion=25.07` |
@@ -867,3 +867,81 @@ trace（§12.10），投影层照它播挥剑帧即可。**sim 一行没动 → 
 **为什么是「纯表现量」而不是给 sim 加字段**：加字段要改 `sim_state` → 改 `sim_hash` → 全套 golden 重掷，
 而挥剑纯属表现（不影响任何玩法判定）。**注意纪律**：这里没有发明任何规则——「谁在挥剑」完全由
 sim 已有的 `ult`/`whirl` 事件决定，投影层只负责「放哪 16 帧」。
+
+### 12.15 方案：关键帧 → 动态（Godot 原生三条路，2026-12-31 探查）
+
+**问题**：Nano 出 16 帧帧表一次 34–58s、要人看图、换动作就重出；能不能「一张关键帧图 → 任意动态」？
+**探查结论（`ClassDB.class_exists` 实测）**：Godot 不会「生成新像素」（没有位图补齐/AI 出图），但
+**能把关键帧图变形/拼出动作**——三条路：
+
+| 路 | 类（实测存在） | 插值什么 | 成本 |
+|---|---|---|---|
+| **A 帧动画**（现状） | `SpriteFrames` `AnimatedSprite2D` | 播 16 张 png | 每动作要重出图（34–58s） |
+| **B 骨骼 cutout** | `Skeleton2D` `Bone2D` `Polygon2D` `SkeletonModificationStack2D` | **部件多边形按骨重绘** | 一次性拆件绑骨，之后任意动作参数化 |
+| **C 属性关键帧** | `AnimationPlayer` `AnimationTree` `Tween` | position/rotation/scale/modulate | 零成本，但不改形状（只整体平移旋转） |
+
+`Polygon2D` 实测属性/方法（决定能不能纯脚本建 rig）：`skeleton` `bones` `polygon` `polygons` `texture` `uv`
++ 方法 `add_bone` `set_bone_path` `set_bone_weights` `get_bone_weights` —— **全在 ClassDB 里，不用改引擎**。
+（`BoneAttachment2D` 在 4.8 **不存在**，别写进去。）
+
+**方案（主线：主角走骨骼，杂兵走帧动画）**：
+
+1. **拆件**：Nano 出一张「拆解图」（prompt 要求：同一角色拆成 头/躯干/上臂/前臂/大腿/小腿/武器，白底、部件间留白）。
+   不改现有 `slice.lua`——拆件图按连通域/网格切，一个部件一张 png。
+2. **绑骨**：`rig/rig.json` 手写/程序写一份人形骨架描述（7 根骨：root→hip→torso→head、torso→arm_l→arm_r、
+   hip→leg_l→leg_r），每根骨 rest transform + 每个部件→哪根骨、100% 权重（**第一版不做权重渐变**，关节撕裂交给
+   部件重叠几像素遮掉）。
+3. **搭节点**（`godot/main.lua`，纯脚本、无需编辑器）：`Skeleton2D` + `Bone2D` 树 + 每部件一个
+   `Polygon2D`（texture=部件 png、polygon=矩形四角、`skeleton` 指 Skeleton2D 路径、`bones` 列表、权重全 1）。
+4. **动作 = 纯数据**：`rig/actions/<动作>.json`，每根骨在 16 tick 的 rotation 曲线（走路=sin、挥剑=0→-90°→0）。
+   投影层**按 tick 直接设 `bone.rotation`**（不 `play()`、不读 delta）→ 和现有 L2 规则一致，确定性可保。
+5. **门禁**：`render_diag` 加探针 `nrig`（rig 节点数）/ `nrigbone`（骨数）；素材门禁复用 6 条 + 「每部件都被某根骨驱动」。
+
+**与帧动画的分工**（别一刀切）：
+- **主角**（1 个角色、动作多：走/挥/受击/死亡）→ 骨骼 = 一次拆件换任意动作，省 Nano 时间；
+- **40 个杂兵**（同屏、只走路）→ 帧动画：每个单位一个 `AnimatedSprite2D` 复用同一批帧，最简单、最省节点；
+- 整体位移/缩放/淡出（镜头推近、死亡淡出）→ **C 路 `AnimationPlayer`**（现成，不用骨骼）。
+
+**先做的实验（30 分钟，判定要不要投）**：拿 `knight_attack16/knight_atk_0.png` 手工切 3 块（躯干/腿/剑）
+→ 3 根 `Bone2D` → 按 tick 扫 rotation → 截 4 帧拼 `thumbs`。
+**判据**：能一眼看出在挥剑 → 做完整 7 骨 rig 与动作 json；看不出/拼装感太重 → 停，继续帧动画。产物 `out/rig_probe/`。
+
+**风险**（先验再信）：`gs.new("Polygon2D")` + `set_bone_weights`（收 Array/PackedFloat）在我们 Lua 桥上
+类型转换未必通——第一步就先新探针验证建不出则改 Lua 桥。
+
+#### 12.15.1 cutout rig 探针实测（2026-12-31，`godot/tests/rig_probe.lua`）
+
+拿新出的拆件图（`out/rig_probe/nano/nano_20261231_230248_1.png`，2752×1536，六块白底零件）跑通了第一步：
+
+1. **切件不用手工**：白底不是前景 → 4 邻域连通域（在 1/4 缩图上做，全分辨率 8.4M 像素太慢）
+   → 正好 **6 个连通域**，面积 7782–13540（1/4 尺度），bbox 直接当部件框。白底抠透明用
+   `alpha = clip((255 - min(r,g,b))/60, 0, 1)`（和 `native/slice.c` 的白底阈值同一思路）。
+2. **不用 Skeleton2D + 权重，骨节点套娃就够**：`Bone2D` 当普通 `Node2D` 用（`position`/`rotation`/
+   `rest`），每个部件 = 该骨的一个子 `Polygon2D`（硬绑定）。`gs.new("Bone2D")`/`gs.new("Polygon2D")`
+   在 Lua 桥上建得出来，`pg.polygon = gs.packed("vector2", …)` / `pg.uv = gs.packed("vector2", …)` 也通
+   —— **§12.15 里「风险」那条（Lua 桥类型转换）实测没问题**。
+3. **踩到的坑（唯一一个，但会让人白调半天）**：`Polygon2D.uv` 是**纹理像素坐标**，不是 0..1 归一化！
+   写成 `(0,0),(1,0),(1,1),(0,1)` → 整块只采到左上 1 个像素（画出来是一块半透明底色，看着像“没加载”）。
+   正确是 `(0,0),(tw,0),(tw,th),(0,th)`。
+4. **姿势 = 纯数据**：三行表（每根骨一个 rotation）→ 3 张图 `out/rig_probe/frames/pose_{0_idle,1_swing1,2_swing2}.png`，
+   `sheet.png` 并排看：手臂确实抬起来了（swing2 上举 1.35rad），头/躯干跟着转身。**能看出在动** → 判据通过。
+5. **还没做的（下一步）**：关节位置是手填的比例（`PIVOT_FRAC`，走的是「部件哪一点接骨」），现在
+   头盔与躯干之间、腿与躯干之间**有缝**（比例没量准）；正式做要把**每块的关节点从图上量**（或让 Nano
+   出图时按「拼装图」画，关节点直接可读）。另外还差：两腿两臂都要用（现在只摆了 5 块里的 5 个 polygon，
+   `arm_a` 没用上，6 块里少 1 块）。
+6. **确定性**：按 tick 直接设 `bone.rotation`，不 `play()`、不读 delta → 与现有 L2 规则一致
+   （同脚本同画面）。
+
+#### 12.15.2 16 tick 完整挥剑 rig（2026-12-31，`godot/tests/rig_probe.lua` 已能跑完整一段）
+
+`RIG_PARTS=out/rig_probe/parts RIG_OUT=out/rig_probe/swing16 godot --path godot --script res://tests/rig_probe.lua`
+→ `RIG rig h=120px torso=27x43` + `RIG saved 16 frames` → `out/rig_probe/swing16/t00..t15.png`（拼图 `sheet.png`）。
+
+- **关节位置从部件尺寸算**（不手填比例）：髋=root 原点、腿顶=髋、躯干底=髋、躯干顶=颈、肩在躯干上部
+  （`torso_h*0.74`）→ 比上一版手填的比例接得齐多了（头盔坐得住、腿接得上）。
+- **动作 = 纯数据**：`pose_at(t)` 一个函数出 6 根骨的 rotation（`arm_near = -2.15*sin + 0.25*(1-cos)`，
+  抬臂→劈下→收；torso/head/腿跟着小幅度反相）；**按 tick 直接设 `bone.rotation`**，不 `play()`、不读 delta。
+- **六块全用上了**（`leg_a`/`leg_b`/`torso`/`arm_b`/`helmet`/`arm_a`），叠放顺序由 `ORDER` 表定。
+- **还差的**：① 拐点在「肩」的手感（现在整条臂刚性转，肘不弯——要弯得把前臂拆成单独一块，拆件图里
+  两臂是「上臂+前臂」画在一起的）；② 比例偏小（S=0.0625 → 整身 120px，游戏里单位是 32×53，`S` 调大即可）；
+  ③ 还没接进 `main.lua`（现在只在探针里）。**结论：这条线能走**，但要不要拿它替帧动画是另一个决定。

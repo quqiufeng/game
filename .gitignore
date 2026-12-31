@@ -47,6 +47,8 @@ mem_raw.log
 events.jsonl
 recall_log.jsonl
 out/
+# img_nano.sh 的默认 --out（不传 --out 时会落到这里）
+assets_gen/
 staging.json
 staging.lock
 

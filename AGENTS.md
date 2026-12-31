@@ -256,7 +256,7 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 | 步 | 命令 | 判据（agent 读这个） |
 |---|---|---|
-| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>` | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
+| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图脚本 `tools/img_nano.sh`，密钥 `~/.env: APIMART_API_KEY`；也可 `./tools/img_nano.sh "<prompt>" --ref …` 单独出图） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
 | **2 看图** | `read` 那张 sheet png（或 `tests/movie.lua` 的 `thumbs.png`） | **门禁不看语义**：同角色、帧序、动作对不对只有眼睛能判——必做，不能省 |
 | **3 门禁** | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=…% opaque_min=…% motion=…` |
 | **4 入库** | `luajit tests/asset.lua install <srcdir> --dest godot/assets/<角色><动作>16` | `ASSET {"ok":true,"step":"install","frames":16,"gate":"SLICE CHECK PASS …"}` |

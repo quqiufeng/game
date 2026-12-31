@@ -18,7 +18,8 @@ package.path = ROOT .. "/sim/game/?.lua;" .. package.path
 local json = require("json")
 local sha = require("sha256")
 
-local NANO = os.getenv("ASSET_NANO_SH") or (os.getenv("HOME") .. "/iso_flutter/bin/img_nano.sh")
+-- 出图脚本已迁进仓库：tools/img_nano.sh（原来在 iso_flutter/bin/ 那个别的项目里）
+local NANO = os.getenv("ASSET_NANO_SH") or (ROOT .. "/tools/img_nano.sh")
 
 local function sha256_file(p)
   local f = io.open(p, "rb")
@@ -68,6 +69,8 @@ local function cmd_gen(args)
   if not name then fail("usage", "需要 --name", 2) end
   if not prompt then fail("usage", "需要 --prompt", 2) end
   outdir = outdir or (ROOT .. "/out/asset_" .. name)
+  -- 必须绝对路径：img_nano.sh 把产物路径按它拿到的 --out 原样打印，而下面找 sheet 的正则要求 ^/
+  if outdir:sub(1, 1) ~= "/" then outdir = ROOT .. "/" .. outdir end
   os.execute(string.format("mkdir -p %q/nano", outdir))
 
   -- 1) 出 4x4 表（Nano）；--ref 全部原样透传（锁形象必须传同一张参考图）
