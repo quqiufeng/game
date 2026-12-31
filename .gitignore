@@ -4,3 +4,4 @@ mem.lock
 mem_raw.log
 events.jsonl
 recall_log.jsonl
+out/
