@@ -19,11 +19,12 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `luajit tests/gate.lua --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
 | `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
 | `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
+| `luajit tests/caps.lua [--json] [--only 名字]` | **引擎能力探针**（27 项真跑，要有 DISPLAY）：shader/2D 光照遮挡/Camera2D/音频总线/物理/寻路/GUI/i18n/网络…；`pass=25 fail=0 na=2`（na=本机缺设备：TTS 无 speech-dispatcher、无 MIDI） |
 | `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|shot\|diff\|movie}`）拿到三元组；`shot` 出单帧 png，`diff` 给两图的 mean/peak/changed_frac/ssim/phash/roi |
 
 产物统一落 `out/run_<run_id>/`（`gate_final.json`/`gate_last.json`/`gate_a.png`/`gate_b.png`/`trace.jsonl`/`plan.json`/`log.txt`），只保留最近 10 次。
 
-目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs}.gd）· `tests/{gate,play,movie,selftest}.lua` · `test/golden/`。
+目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs,caps}.gd）· `tests/{gate,play,movie,selftest,caps}.lua` · `test/golden/`。
 
 **没有 sh 包装**：`luajit` 是全局命令，入口就是 `luajit tests/gate.lua …` / `luajit tests/selftest.lua` / `luajit tests/play.lua …` / `luajit tests/movie.lua …` / `luajit sim/run.lua …`，一律在仓库根跑（`gate.lua` 会把 ROOT 算成绝对路径，因为 RUN 目录要传给 Godot）。
 
@@ -40,6 +41,68 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `CanvasLayer` + `Label` | HUD |
 
 `godot/player_dot.gd` 是玩家圆点+选中环的子节点（父节点的 `_draw` 会被 TileMapLayer 盖住）。
+
+## 引擎特性 / 核心 API 清单（Godot 4.8 实测）
+
+来源：`luajit tests/caps.lua`（`godot/tests/caps.gd`，27 项**真建节点真取像素**，不是 ClassDB 静态查表；
+需要 DISPLAY，`--headless` 取不到像素）。当前 `pass=25 fail=0 na=2 total=27`。
+**加新能力前先照这张表点菜**：表里 `可用未用` 的行都已经在这台机器上跑通过，直接写进 `godot/main.gd` 即可。
+
+### A. 已在 L2 用着
+
+| 能力 | 核心 API（类.方法/属性） | 用在哪 |
+|---|---|---|
+| 棋盘 | `TileMapLayer` + `TileSet` + `TileSetAtlasSource` | 棋盘格（程序生成 40×40 格砖） |
+| 单位贴图 | `AnimatedSprite2D` + `SpriteFrames`，`sprite_frames.set_animation_speed` / `sprite.pause()` | `pause()` 掉自身计时，帧号由 L0 的 tick 推 → 确定性 |
+| 血条 | `ColorRect`（`Control`），`color` / `size` / `position` | 单位血条 |
+| 2D 光照 | `PointLight2D`（`texture` / `texture_scale` / `energy` / `color`）+ `GradientTexture2D`（`FILL_RADIAL`） | 玩家光晕 |
+| 粒子 | `GPUParticles2D` + `ParticleProcessMaterial`，`use_fixed_seed=true` / `seed` | 技能/击杀爆点（`render_diag.nparts/npops` 计数） |
+| 音效 | `AudioStreamPlayer` + `AudioStreamWAV`（`FORMAT_16_BITS` / `mix_rate` / `data`） | 刷波/击杀音，程序生成 PCM（`ISO_AUDIO=0` 关） |
+| HUD | `CanvasLayer` + `Label` | 结算/血量文字 |
+| 出帧 | `FileAccess` / `Image.save_png` / `DirAccess`；`--fixed-fps 60` | trace 读入、`shot:` 落盘 |
+
+### B. 实测可用、L2 还没用（照着写就行）
+
+| 分区 | 能力 | 核心 API | 探针 |
+|---|---|---|---|
+| Shader | 画面特效（反色/闪白/受击红边） | `Shader.new().code = "shader_type canvas_item;…"` + `ShaderMaterial.shader` + `CanvasItem.material` | `shader_canvas_invert` |
+| Shader | 屏幕纹理回读（泛光/扭曲/色差） | `uniform sampler2D scr : hint_screen_texture` + `BackBufferCopy.copy_mode = COPY_MODE_VIEWPORT` | `shader_screen_texture_backbuffer` |
+| 2D 光照 | 法线/遮挡 2D 阴影（SDF） | `CanvasModulate.color` + `PointLight2D.shadow_enabled` + `LightOccluder2D.occluder = OccluderPolygon2D.polygon` | `light2d_occluder_shadow` |
+| 2D 相机 | 缩放/平滑/跟随/震屏 | `Camera2D.zoom` / `.position` / `.make_current()` / `position_smoothing_enabled` | `camera2d_zoom` |
+| 粒子 | 便宜粒子（要少依赖 GPU 时） | `CPUParticles2D.amount` / `one_shot` / `explosiveness` / `emitting` | `cpuparticles2d` |
+| 2D 工具 | 视差滚动 | `Parallax2D.scroll_offset` / `.scroll_scale` / `.repeat_size` | `parallax2d` |
+| 2D 图形 | 线/多边形 | `Line2D.points` / `.width` / `.default_color`；`Polygon2D.polygon` / `.color` | `line2d_polygon2d` |
+| 动效 | 补间（HUD 弹跳、血条滑动、淡入） | `create_tween().tween_property(node, "position", v, sec)` / `tween_property` | `tween` |
+| 动效 | 关键帧动画 / 状态机 | `AnimationPlayer.add_animation_library` + `Animation.track_insert_key`（value track 路径写 `.:position`）；`AnimationTree.tree_root = AnimationNodeBlendTree.new()` | `animation_player` / `animation_tree` |
+| 2D 工具 | 曲线路径跟随 | `Path2D.curve = Curve2D`（`add_point`）+ `PathFollow2D.progress` | `path2d_pathfollow` |
+| 音频 | 总线 + 混响/滤镜 | `AudioServer.add_bus()` / `set_bus_name` / `add_bus_effect(idx, AudioEffectReverb.new())` / `set_bus_volume_db` | `audio_bus_effect` |
+| 音频 | 2D 定位音 | `AudioStreamPlayer2D.stream` / `.position` / `.play()` | `audio_player2d` |
+| 音频 | 随机化取样（音高/音量抖动） | `AudioStreamRandomizer.add_stream(-1, wav)` / `.random_pitch` / `.random_volume_offset_db` | `audio_randomizer` |
+| 音频 | 实时波形（合成器/自定义生成） | `AudioStreamGenerator` + `AudioStreamGeneratorPlayback.push_frame(Vector2)` | `audio_generator` |
+| 音频 | 多声部叠加 | `AudioStreamPlayer.max_polyphony = 4` | `audio_polyphony` |
+| GUI | 按钮/容器/主题 | `CanvasLayer` + `VBoxContainer` + `Button`（`pressed.connect` / `grab_focus`）+ `Theme.set_font_size("font_size","Button",n)` | `gui_control_theme_button` |
+| i18n | 多语言 | `Translation.new()`（`add_message`）+ `TranslationServer.add_translation` / `set_locale` / `translate` | `i18n_translation` |
+| 字体 | 中文显示 | `SystemFont.new().font_names = ["Noto Sans CJK SC", "WenQuanYi Micro Hei", "sans-serif"]` + `add_theme_font_override("font", sf)`（**`ThemeDB.fallback_font` 不含 CJK**） | `font_cjk` |
+| 物理 | 区域重叠触发 | `Area2D` + `CollisionShape2D`（`RectangleShape2D`）+ `get_overlapping_bodies()` | `physics_area2d` |
+| 物理 | 角色移动 | `CharacterBody2D.velocity` + `move_and_slide()`（每个 `physics_frame`） | `physics_characterbody2d` |
+| 寻路 | 网格寻路（**要等地图同步**） | `NavigationRegion2D.navigation_polygon = NavigationPolygon`（`vertices` + `add_polygon`）→ 等 ~4 个 `physics_frame` → `NavigationServer2D.map_force_update(map)` → `map_get_path(map, a, b, true)` | `navigation_path` |
+| 网络 | UDP 回环 / 联机 | `PacketPeerUDP.bind` / `set_dest_address` / `put_packet` / `get_available_packet_count` / `get_packet` | `net_udp_loopback` |
+| 渲染 | 2D 泛光（HDR2D） | `Environment.glow_enabled` / `glow_bloom` / `glow_intensity` + `background_mode = BG_CANVAS`，**HDR2D 要在工程设置 `rendering/viewport/hdr_2d=true`**（运行期 `viewport.use_hdr_2d` 只对 `SubViewport` 生效） | `worldenv_glow` |
+| 渲染 | 抗锯齿 | `Viewport.msaa_2d = Viewport.MSAA_2X` | `msaa_2d` |
+
+### C. 本机不可用（`na`，引擎有 API，缺系统件；不算引擎不支持）
+
+| 探针 | 核心 API | 为什么 na |
+|---|---|---|
+| `tts_voices` | `DisplayServer.tts_get_voices()` / `tts_speak()` | 本机没装 speech-dispatcher（`synth is null`，voices=0） |
+| `midi_inputs` | `OS.get_connected_midi_inputs()` | 本机没接 MIDI 设备（返回 `[]`） |
+
+### D. 写 L2 时的硬约束（踩过的坑）
+
+- **主视口的 `use_hdr_2d` 运行期改不动**：要在 `project.godot` 写 `rendering/viewport/hdr_2d=true`；要临时验就开 `SubViewport`（`use_hdr_2d=true` + `render_target_update_mode = UPDATE_ALWAYS`）。
+- **`get_root().size` 在 `_initialize` 时是 (100,100)**，要等首帧后再取窗口尺寸。
+- **`--write-movie` + `--headless` 崩（signal 11）**：出帧必须走真显示（`DISPLAY=:0`）。
+- **状态只许来自 trace**：物理/寻路这类会把逻辑挪进引擎的 API（`Area2D`/`CharacterBody2D`/`NavigationServer2D`）只准做**表现**，不许参与 sim 判定，否则 `align` 层哈希对不上。
 
 ## 设计骨架（详见 design.md）
 

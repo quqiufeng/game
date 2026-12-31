@@ -8,11 +8,12 @@ M.schema = {
   description = "AI agent 友好的游戏门禁工具（design.md §4.3 三元组）：action=gate(默认) 跑八层门禁并返回 {ok,failed_gate,exit_code,run_id,state,shots,summary,note,log_tail}；"
     .. "sim=只跑 L0 纯 Lua Sim（毫秒级）；selftest=6 个坏输入夹具自证；play=落 trace/plan 给 Godot 投影；"
     .. "shot=单帧截图（返回 png 路径）；diff=两张图对比（mean/peak/changed_frac/ssim/phash/roi）；movie=逐帧录像+缩略图网格。"
+    .. "caps=Godot 能力探针（27 项真跑：shader/2D 光照遮挡/相机/音频总线/物理/寻路/GUI/i18n…，返回 {pass,fail,na,results}）；"
     .. "script 用 §4.1 词表：right:N/wait:N/goto:X,Y/pick/ult/whirl/state:P/shot:P/quit。",
   parameters = {
     type = "object",
     properties = {
-      action = { type = "string", enum = { "gate", "sim", "selftest", "play", "shot", "diff", "movie" }, description = "默认 gate" },
+      action = { type = "string", enum = { "gate", "sim", "selftest", "play", "shot", "diff", "movie", "caps" }, description = "默认 gate" },
       a = { type = "string", description = "diff：第一张图路径" },
       b = { type = "string", description = "diff：第二张图路径" },
       script = { type = "string", description = "输入脚本，如 \"right:60;pick;wait:60;ult;wait:80\"（默认 wait:60）" },
@@ -48,6 +49,15 @@ function M.run(args, env)
     local rc, out = run(string.format("luajit sim/run.lua --script %s --json --replay --out %s", q(script), q(outdir)), cwd)
     if rc ~= 0 then return string.format('{"ok":false,"failed_gate":"sim","exit_code":%d,"log_tail":%s}', rc, q(out)) end
     return out
+  end
+
+  if action == "caps" then
+    local rc, out = run("luajit tests/caps.lua --json", cwd)
+    local js = out:match("(CAPS %b{})")
+    if not js then
+      return string.format('{"ok":false,"failed_gate":"caps","exit_code":%d,"log_tail":%s}', rc, q(out:sub(-1500)))
+    end
+    return (js:gsub("^CAPS ", "", 1))
   end
 
   if action == "selftest" then

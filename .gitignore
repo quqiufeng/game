@@ -47,3 +47,5 @@ mem_raw.log
 events.jsonl
 recall_log.jsonl
 out/
+staging.json
+staging.lock
