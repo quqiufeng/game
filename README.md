@@ -17,8 +17,9 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `luajit sim/run.lua --script "right:30;pick;ult;wait:60" --json --replay` | **L0 纯 Lua Sim**（毫秒级）：确定性哈希 / 回放自检 |
 | `luajit tests/play.lua "<script>" out/play` | **L2 Godot 4.8 渲染层**：吃 L0 的 trace/plan 投影落 state/PNG |
 | `luajit tests/gate.lua --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
-| `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
-| `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
+| `luajit tests/agent.lua --scenario <名字>`（`--all` / `--list` / `--doctor`） | **agent 适配层**：按 `scenarios/*.json`（script + `expect` 断言 + golden）跑；失败带 `owner/file/hint/next`，默认 brief；`expect` 失败退出码 **19**。`--all` 跑全部场景回一张 `{passed,failed,results[]}` 表；`--doctor` 一次给出 godot 版本/DISPLAY/golden 数/场景数/最近 run |
+| `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具 + 第 7 个 `bad_expect` 必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等/断言不成立） |
+| `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png`；场景版＝`agent.lua --scenario X --movie [N]`（跑完门禁顺手录，回 `movie{dir,thumbs,frames}`） |
 | `luajit tests/caps.lua [--json] [--only 名字]` | **引擎能力探针**（27 项真跑，要有 DISPLAY）：shader/2D 光照遮挡/Camera2D/音频总线/物理/寻路/GUI/i18n/网络…；`pass=25 fail=0 na=2`（na=本机缺设备：TTS 无 speech-dispatcher、无 MIDI） |
 | `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|shot\|diff\|movie}`）拿到三元组；`shot` 出单帧 png，`diff` 给两图的 mean/peak/changed_frac/ssim/phash/roi |
 
@@ -62,20 +63,20 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | 音效 | `AudioStreamPlayer` + `AudioStreamWAV`（`FORMAT_16_BITS` / `mix_rate` / `data`） | 刷波/击杀音，程序生成 PCM（`ISO_AUDIO=0` 关） |
 | HUD | `CanvasLayer` + `Label` | 结算/血量文字 |
 | 出帧 | `FileAccess` / `Image.save_png` / `DirAccess`；`--fixed-fps 60` | trace 读入、`shot:` 落盘 |
+| Shader 受击闪白 | `Shader.new().code`（`uniform float flash`）+ `ShaderMaterial.set_shader_parameter` | 单位 hp 掉就闪，`tick` 衰减 6 tick（`render_diag.nflash`） |
+| 2D 相机 | `Camera2D.position` / `.zoom` / `.offset` / `.make_current()` | 受击/击杀抖动（`cam.shake`）+ 缩放脉冲（`cam.zoom`），都是 `tick` 的纯函数 |
+| 关键帧淡出 | `AnimationPlayer.add_animation_library` + `Animation.track_insert_key`（`Overlay:modulate:a`）+ `play/pause/seek` | 击杀全屏闪白淡出 15 tick（`render_diag.nfade`） |
 
 ### B. 实测可用、L2 还没用（照着写就行）
 
 | 分区 | 能力 | 核心 API | 探针 |
 |---|---|---|---|
-| Shader | 画面特效（反色/闪白/受击红边） | `Shader.new().code = "shader_type canvas_item;…"` + `ShaderMaterial.shader` + `CanvasItem.material` | `shader_canvas_invert` |
 | Shader | 屏幕纹理回读（泛光/扭曲/色差） | `uniform sampler2D scr : hint_screen_texture` + `BackBufferCopy.copy_mode = COPY_MODE_VIEWPORT` | `shader_screen_texture_backbuffer` |
 | 2D 光照 | 法线/遮挡 2D 阴影（SDF） | `CanvasModulate.color` + `PointLight2D.shadow_enabled` + `LightOccluder2D.occluder = OccluderPolygon2D.polygon` | `light2d_occluder_shadow` |
-| 2D 相机 | 缩放/平滑/跟随/震屏 | `Camera2D.zoom` / `.position` / `.make_current()` / `position_smoothing_enabled` | `camera2d_zoom` |
 | 粒子 | 便宜粒子（要少依赖 GPU 时） | `CPUParticles2D.amount` / `one_shot` / `explosiveness` / `emitting` | `cpuparticles2d` |
 | 2D 工具 | 视差滚动 | `Parallax2D.scroll_offset` / `.scroll_scale` / `.repeat_size` | `parallax2d` |
 | 2D 图形 | 线/多边形 | `Line2D.points` / `.width` / `.default_color`；`Polygon2D.polygon` / `.color` | `line2d_polygon2d` |
 | 动效 | 补间（HUD 弹跳、血条滑动、淡入） | `create_tween().tween_property(node, "position", v, sec)` / `tween_property` | `tween` |
-| 动效 | 关键帧动画 / 状态机 | `AnimationPlayer.add_animation_library` + `Animation.track_insert_key`（value track 路径写 `.:position`）；`AnimationTree.tree_root = AnimationNodeBlendTree.new()` | `animation_player` / `animation_tree` |
 | 2D 工具 | 曲线路径跟随 | `Path2D.curve = Curve2D`（`add_point`）+ `PathFollow2D.progress` | `path2d_pathfollow` |
 | 音频 | 总线 + 混响/滤镜 | `AudioServer.add_bus()` / `set_bus_name` / `add_bus_effect(idx, AudioEffectReverb.new())` / `set_bus_volume_db` | `audio_bus_effect` |
 | 音频 | 2D 定位音 | `AudioStreamPlayer2D.stream` / `.position` / `.play()` | `audio_player2d` |

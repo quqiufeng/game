@@ -132,6 +132,7 @@ apply_input(tick)  →  sim_step(tick)  →  sync_view()  →  emit_state()  →
 **canonical 化规则**（哈希的唯一算法）：键按字典序、数值统一 `%.4f`、整数值写成整数、数组按原序、`null` 写 `null`、无空白。
 **谁参与哈希**：只有 `sim_state`。`engine` / `render_diag` / 时间戳 / 路径 / 渲染探针**必须剔除**（否则 `sprites` 一变哈希就变，跨引擎永远比不上）。
 `render_diag.sprites`/`nbframes` 是「静默消失」探针（贴图没加载时数值全对但单位不见了）；`cam/geom` 是「看着像但偏了」探针（构图裁切）。
+引擎特效探针（2026-12-31 新增，全是 tick 的纯函数、不看 delta）：`nflash`（Shader 受击闪白次数）、`nfade`（AnimationPlayer 淡出帧数）、`cam.shake` / `cam.zoom`（Camera2D 抖动幅度与缩放值）。场景里用 `expect` 的 `diag.` 前缀断言它们（如 `{"path":"diag.nflash","op":">=","value":1}`），由 `tests/agent.lua` 在门禁跑完后读 `gate_final.json` 的 `render_diag` 求值。
 
 ### 4.3 工具返回（agent 侧三元组）
 
@@ -153,6 +154,28 @@ apply_input(tick)  →  sim_step(tick)  →  sync_view()  →  emit_state()  →
 - **不把大 JSON 塞进模型上下文**——给路径 + 摘要，按需 `read`；
 - 每次调用独立 `run_id` 目录（防并发覆盖 / 残留锁），跑完保留最后 N 次；
 - 失败必须带 `failed_gate` + `log_tail`，让 AI 能分清「逻辑错 / 注入超时 / 视觉门禁挂了 / 引擎崩了」。
+
+### 4.3.1 agent 适配层（`tests/agent.lua` + `scenarios/*.json`）
+
+返回仍是三元组，但补上 **归因** 与 **下一步**，默认 brief（不带 `log_tail`，`--verbose` 才给）：
+
+```jsonc
+{ "ok": false, "failed_gate": "expect", "exit_code": 19,
+  "expect": {"total":5,"passed":4,"failed":[{"index":5,"path":"resource","op":">=",
+             "want":4,"got":0,"tick":360}]},
+  "owner": "L0", "file": "sim/game/sim.lua",
+  "hint": "玩法数值没达到期望：改 sim/game/sim.lua 或 config.lua，或改场景的 expect",
+  "next": "luajit sim/run.lua --script right:60;… --json" }
+```
+- `owner`：`L0`（玩法/确定性）· `L2`（投影 `godot/main.gd`）· `golden`（`test/golden/`）· `tooling`（门禁自身）；
+- **场景文件**（`scenarios/<name>.json`）：`{name, script, layers?, golden?, expect:[{tick?,path,op,value,tol?}]}`，
+  `op` = `== != > >= < <= approx exists`；`tick` 省略比末帧，`path` 支持点路径与数组下标（`units.0.hp`）；
+- 命令：`luajit tests/agent.lua --scenario <name>` / `--all`（跑全部场景回一张 `{passed,failed,results[]}`
+  表，回归用）/ `--list` / `--doctor`（godot 版本 · DISPLAY · golden 数 ·
+  场景数 · 最近 run 一次看全）；`--movie [N]` 顺手录一段逐帧录像（`out/movie/<场景>/thumbs.png`，
+  回 `movie{ok,dir,thumbs,frames}`，不进判据）；lite 工具走
+  `iso_game{action="scenario"|"doctor", movie=true, movie_n=N}`。
+- **场景自证**：`tests/selftest.lua` 第 7 个夹具故意写 `resource==99`，必须红在 `expect/19` 且带 hint/next。
 
 ---
 
@@ -185,6 +208,7 @@ apply_input(tick)  →  sim_step(tick)  →  sync_view()  →  emit_state()  →
 | `log` | 16 | 日志有错被吞 → 读 log_tail |
 | `api` | 17 | 用了不存在的引擎 API |
 | `visual` | 18 | 画面容差超阈 |
+| `expect` | 19 | 场景 `expect` 断言不成立（`tests/agent.lua`）→ 看 `expect.failed[0]` 的 path/want/got |
 | `timeout` | 124 | 硬超时（卡死） |
 | `crash` | 134/139 | 引擎/FFI 级崩（SIGABRT/SIGSEGV） |
 

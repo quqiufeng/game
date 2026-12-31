@@ -57,6 +57,101 @@ function M.encode(v)
   return "null"
 end
 
+-- 解码（读 scenario/*.json、读 run 产物用；不做 canonical，只管把 JSON 读成表）
+local function decode_error(s, pos, msg)
+  error(string.format("json.decode: %s at %d: %s", msg, pos, s:sub(pos, pos + 20)), 0)
+end
+
+function M.decode(s)
+  local pos = 1
+  local function ws() pos = s:find("[^ \t\r\n]", pos) or (#s + 1) end
+  local val
+  local function str()
+    pos = pos + 1
+    local out = {}
+    while true do
+      local c = s:sub(pos, pos)
+      if c == "" then decode_error(s, pos, "unterminated string") end
+      if c == '"' then pos = pos + 1; break end
+      if c == "\\" then
+        local n = s:sub(pos + 1, pos + 1)
+        pos = pos + 2
+        if n == "n" then out[#out + 1] = "\n"
+        elseif n == "t" then out[#out + 1] = "\t"
+        elseif n == "r" then out[#out + 1] = "\r"
+        elseif n == "b" then out[#out + 1] = "\b"
+        elseif n == "f" then out[#out + 1] = "\f"
+        elseif n == "u" then
+          local cp = tonumber(s:sub(pos, pos + 3), 16) or 63
+          pos = pos + 4
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then
+            out[#out + 1] = string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64)
+          else
+            out[#out + 1] = string.char(0xE0 + math.floor(cp / 4096),
+              0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+          end
+        else out[#out + 1] = n end
+      else
+        local nxt = s:find('[\\"]', pos) or (#s + 1)
+        out[#out + 1] = s:sub(pos, nxt - 1)
+        pos = nxt
+      end
+    end
+    return table.concat(out)
+  end
+  local function num()
+    local a, b = s:find("^-?%d+%.?%d*[eE]?[%+%-]?%d*", pos)
+    if not a then decode_error(s, pos, "bad number") end
+    local t = s:sub(a, b)
+    pos = b + 1
+    return tonumber(t) or 0
+  end
+  val = function()
+    ws()
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1
+      local t = {}
+      ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws()
+        if s:sub(pos, pos) ~= '"' then decode_error(s, pos, "expected key") end
+        local k = str()
+        ws(); pos = pos + 1 -- ':'
+        t[k] = val()
+        ws()
+        local d = s:sub(pos, pos); pos = pos + 1
+        if d == "}" then break end
+        if d ~= "," then decode_error(s, pos - 1, "expected , or }") end
+      end
+      return t
+    elseif c == "[" then
+      pos = pos + 1
+      local t = M.array()
+      ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        t[#t + 1] = val()
+        ws()
+        local d = s:sub(pos, pos); pos = pos + 1
+        if d == "]" then break end
+        if d ~= "," then decode_error(s, pos - 1, "expected , or ]") end
+      end
+      return t
+    elseif c == '"' then return str()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4; return NULL
+    else return num() end
+  end
+  local v = val()
+  ws()
+  if pos <= #s then decode_error(s, pos, "trailing garbage") end
+  return v
+end
+
 -- 深拷贝（state 导出要跟内部表脱钩）
 function M.copy(v)
   if type(v) ~= "table" then return v end

@@ -32,6 +32,14 @@ const CELL_I := 40
 const SPR_W := 32.0      # 单位贴图投影到画布的尺寸（原 96x160 → 32x53）
 const SPR_H := 53.0
 
+# 引擎能力（②）：Shader 受击闪白 / Camera2D 抖动缩放 / AnimationPlayer 淡出
+# 全部由 tick 驱动（不看 real time / 不 randf），所以逐帧可复现。
+const FLASH_TICKS := 6      # 受击闪白持续多少 tick
+const SHAKE_TICKS := 10     # 相机抖动衰减窗口
+const ZOOM_TICKS := 14      # 相机缩放脉冲窗口
+const FADE_TICKS := 15      # 全屏闪白淡出（AnimationPlayer 0.25s @60fps）
+const FLASH_SHADER := "shader_type canvas_item;\nuniform float flash : hint_range(0.0, 1.0) = 0.0;\nvoid fragment() {\n\tvec4 c = texture(TEXTURE, UV);\n\tc.rgb = mix(c.rgb, vec3(1.0, 0.96, 0.86), flash);\n\tCOLOR = c * COLOR;\n}\n"
+
 var states: Array = []        # tick -> sim_state
 var hashes: Array = []        # tick -> sim_hash
 var steps_by_tick: Dictionary = {}
@@ -63,6 +71,22 @@ var hud_label: Label
 
 var prev_wave := 0
 var prev_res := 0
+
+# ② 新引擎能力的状态（全部是 tick 的函数）
+var unit_hp: Dictionary = {}       # id -> 上一 tick 的 hp（判受击）
+var hit_tick: Dictionary = {}      # id -> 受击 tick（Shader flash 衰减）
+var flash_shader: Shader = null
+var cam: Camera2D = null
+var shake_tick := -999             # 最近一次抖动触发的 tick
+var zoom_tick := -999              # 最近一次缩放脉冲触发的 tick
+var fx_layer: CanvasLayer = null   # 全屏闪白淡出（AnimationPlayer 驱动）
+var fx_overlay: ColorRect = null
+var fx_anim: AnimationPlayer = null
+var fade_tick := -999
+var nflashes := 0
+var nfades := 0
+var cam_shake := 0.0
+var cam_zoom := 1.0
 
 func _ready() -> void:
 	var trace_path := OS.get_environment("TRACE")
@@ -190,6 +214,19 @@ func _build_scene() -> void:
 	# 背景色（清屏色）
 	RenderingServer.set_default_clear_color(Color(0.07, 0.08, 0.11))
 
+	# 相机：所有世界节点在它之下；位置=视口中心（zoom 1.0 时与无相机等价）
+	cam = Camera2D.new()
+	cam.name = "Cam"
+	cam.position = Vector2(320, 180)
+	cam.zoom = Vector2(1.0, 1.0)
+	cam.ignore_rotation = true
+	add_child(cam)
+	cam.make_current()
+
+	# 受击闪白用的 Shader（每个单位一份 ShaderMaterial，uniform flash 由 tick 推）
+	flash_shader = Shader.new()
+	flash_shader.code = FLASH_SHADER
+
 	# 棋盘：真 TileMapLayer + TileSet
 	board = TileMapLayer.new()
 	board.name = "Board"
@@ -271,6 +308,38 @@ func _build_scene() -> void:
 	hud_label.add_theme_color_override("font_color", Color(0.9, 0.92, 0.96))
 	hud.add_child(hud_label)
 
+	# 全屏闪白淡出：AnimationPlayer 驱动 ColorRect.modulate:a（0.25s）
+	# 动画本身由 tick 定位（play→pause→seek），不看 delta，所以逐帧可复现。
+	fx_layer = CanvasLayer.new()
+	fx_layer.name = "Fx"
+	fx_layer.layer = 2
+	add_child(fx_layer)
+	fx_overlay = ColorRect.new()
+	fx_overlay.name = "Overlay"
+	fx_overlay.color = Color(1.0, 0.95, 0.8, 1.0)
+	fx_overlay.position = Vector2.ZERO
+	fx_overlay.size = Vector2(640, 360)
+	fx_overlay.modulate = Color(1, 1, 1, 0)
+	fx_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fx_layer.add_child(fx_overlay)
+	var anim := Animation.new()
+	anim.length = float(FADE_TICKS) / 60.0
+	anim.loop_mode = Animation.LOOP_NONE
+	var tr := anim.add_track(Animation.TYPE_VALUE)
+	anim.track_set_path(tr, NodePath("Overlay:modulate:a"))
+	anim.track_insert_key(tr, 0.0, 1.0)
+	anim.track_insert_key(tr, float(FADE_TICKS) / 60.0, 0.0)
+	var lib := AnimationLibrary.new()
+	lib.add_animation("fade", anim)
+	fx_anim = AnimationPlayer.new()
+	fx_anim.name = "FxAnim"
+	fx_anim.root_node = NodePath("..")
+	fx_anim.add_animation_library("", lib)
+	fx_layer.add_child(fx_anim)
+	fx_anim.play("fade")
+	fx_anim.pause()
+	fx_anim.seek(anim.length, true)
+
 # ---------- 投影 ----------
 
 func _units_of(st: Dictionary) -> Array:
@@ -288,6 +357,10 @@ func _get_unit_node(id: int) -> Dictionary:
 	spr.sprite_frames = frames_res
 	spr.centered = true
 	spr.scale = Vector2(SPR_W / 96.0, SPR_H / 160.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = flash_shader
+	mat.set_shader_parameter("flash", 0.0)
+	spr.material = mat
 	spr.play("default")
 	spr.pause()               # 帧号由 L0 的 tick 推，不让动画自己走（确定性）
 	units_root.add_child(spr)
@@ -349,6 +422,20 @@ func sync_view() -> void:
 		var spr: AnimatedSprite2D = nd["spr"]
 		spr.position = Vector2(sx, sy - 29.5)
 		spr.frame = int(tick / 8) % max(1, tex.size())
+		# 受击：hp 掉了就记 tick（Shader 闪白由 tick 衰减，不看 delta）
+		var hp_now := int(u.get("hp", 0))
+		if unit_hp.has(id) and hp_now < int(unit_hp[id]):
+			hit_tick[id] = tick
+			nflashes += 1
+			shake_tick = tick
+			zoom_tick = tick
+		unit_hp[id] = hp_now
+		var fl := 0.0
+		if hit_tick.has(id):
+			fl = clampf(1.0 - float(tick - int(hit_tick[id])) / float(FLASH_TICKS), 0.0, 1.0)
+		var mat := spr.material
+		if mat is ShaderMaterial:
+			(mat as ShaderMaterial).set_shader_parameter("flash", fl)
 		var bg: ColorRect = nd["bg"]
 		var fg: ColorRect = nd["fg"]
 		bg.position = Vector2(sx - 14, sy - 4)
@@ -390,11 +477,30 @@ func sync_view() -> void:
 		_play_sfx(sfx_wave)
 	if res > prev_res:
 		_play_sfx(sfx_kill)
+		fade_tick = tick          # 击杀 → 全屏闪白淡出（AnimationPlayer 定位在 0）
+		shake_tick = tick
 		if st.has("player"):
 			_emit_burst(Vector2(OX + float(st["player"]["x"]) * CELL,
 				HUD_H + float(st["player"]["y"]) * CELL), Color(1.0, 0.85, 0.35, 1.0))
 	prev_wave = wave
 	prev_res = res
+
+	# 6) 相机抖动/缩放 + 全屏淡出：全部是 tick 的纯函数（不看 delta）
+	if cam != null:
+		var sh := clampf(1.0 - float(tick - shake_tick) / float(SHAKE_TICKS), 0.0, 1.0)
+		cam_shake = 3.0 * sh * sh
+		var ph := float(tick) * 1.7
+		cam.offset = Vector2(sin(ph * 2.3), cos(ph * 3.1)) * cam_shake
+		var zp := clampf(1.0 - float(tick - zoom_tick) / float(ZOOM_TICKS), 0.0, 1.0)
+		cam_zoom = 1.0 + 0.03 * zp * zp
+		cam.zoom = Vector2(cam_zoom, cam_zoom)
+	if fx_anim != null and fx_overlay != null:
+		var ft := clampf(float(tick - fade_tick) / float(FADE_TICKS), 0.0, 1.0)
+		if tick - fade_tick < FADE_TICKS and fade_tick >= 0:
+			fx_anim.seek(ft * float(FADE_TICKS) / 60.0, true)
+			nfades += 1
+		else:
+			fx_anim.seek(float(FADE_TICKS) / 60.0, true)
 
 # ---------- 每帧推进 ----------
 
@@ -427,13 +533,15 @@ func _render_diag() -> Dictionary:
 	var st: Dictionary = states[tick] if tick < states.size() else {}
 	return {
 		"frame": frames,
-		"cam": {"ox": OX, "oy": HUD_H, "s": CELL},
+		"cam": {"ox": OX, "oy": HUD_H, "s": CELL, "shake": cam_shake, "zoom": cam_zoom},
 		"geom": {"hudH": HUD_H, "sprRows": 1, "canvas": {"w": 640, "h": 360}},
 		"sprites": sprites_loaded,
 		"nbframes": tex.size(),
 		"nparts": particles_emitted,
 		"npops": bursts,
 		"naudio": sfx_plays,
+		"nflash": nflashes,
+		"nfade": nfades,
 		"nunits": _units_of(st).size(),
 		"draws": draw_count,
 	}

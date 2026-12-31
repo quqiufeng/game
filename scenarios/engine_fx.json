@@ -1,0 +1,14 @@
+{
+  "name": "engine_fx",
+  "script": "right:60;pick;wait:60;ult;whirl;wait:120;pick;ult;wait:120",
+  "layers": "sim,replay,log,frame,motion,state,align,api",
+  "expect": [
+    { "path": "resource", "op": ">=", "value": 4 },
+    { "path": "diag.nflash", "op": ">=", "value": 1 },
+    { "path": "diag.nfade", "op": ">=", "value": 1 },
+    { "path": "diag.naudio", "op": ">=", "value": 1 },
+    { "path": "diag.nparts", "op": ">=", "value": 1 },
+    { "path": "diag.cam.zoom", "op": ">=", "value": 1.0 },
+    { "path": "diag.cam.shake", "op": ">=", "value": 0.0 }
+  ]
+}

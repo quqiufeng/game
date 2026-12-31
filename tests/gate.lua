@@ -487,7 +487,10 @@ if want.api and not failed_gate then
     local src = slurp(path) or ""
     for line in src:gmatch("[^\n]+") do
       if not line:match("^%s*#") then
-        for cls, mth in line:gmatch("([A-Z][%w_]+)%.([%a_][%w_]*)") do
+        -- 字符串字面量里的 "Node2D.x=%.1f" 不是 API 调用，先剥掉引号内内容
+        -- （caps.gd:376 的 detail 串曾把 api 层误判成 API FAIL Node2D.x）
+        local code = line:gsub('"[^"]*"', '""'):gsub("'[^']*'", "''")
+        for cls, mth in code:gmatch("([A-Z][%w_]+)%.([%a_][%w_]*)") do
           local t = cls .. "." .. mth
           if not seen[t] then seen[t] = true; toks[#toks + 1] = t end
         end

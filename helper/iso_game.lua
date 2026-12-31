@@ -13,15 +13,18 @@ M.schema = {
   parameters = {
     type = "object",
     properties = {
-      action = { type = "string", enum = { "gate", "sim", "selftest", "play", "shot", "diff", "movie", "caps" }, description = "默认 gate" },
+      action = { type = "string", enum = { "gate", "scenario", "sim", "selftest", "play", "shot", "diff", "movie", "caps", "doctor" }, description = "默认 gate。scenario=按 scenarios/*.json 跑（带 expect 断言 + 归因 hint/next，退出码 19=expect 失败）；doctor=环境自检一次看全（godot 版本/DISPLAY/golden 数/场景数/最近 run）" },
       a = { type = "string", description = "diff：第一张图路径" },
       b = { type = "string", description = "diff：第二张图路径" },
       script = { type = "string", description = "输入脚本，如 \"right:60;pick;wait:60;ult;wait:80\"（默认 wait:60）" },
-      name = { type = "string", description = "gate：golden 名（省略=按脚本哈希）" },
+      name = { type = "string", description = "gate：golden 名（省略=按脚本哈希）；scenario：场景名（省略=列清单；给 all = 跑全部场景回一张表 {passed,failed,results[]}）" },
       layers = { type = "string", description = "gate：只跑某几层，如 \"sim,replay,state\"" },
       bad = { type = "string", description = "gate：坏输入夹具（判别器自证用）swallow_log|freeze|coord|sprites|short_frames|hash" },
       bless = { type = "boolean", description = "gate：把本次画面写成 golden" },
       strict = { type = "boolean", description = "gate：visual 层用逐字节（默认 SSIM 容差）" },
+      verbose = { type = "boolean", description = "scenario：带上 log_tail（默认只回短 brief，省上下文）" },
+      movie = { type = "boolean", description = "scenario：顺带录一段逐帧录像+缩略图，返回 out.movie={ok,dir,thumbs,frames}（不进判据，给人/agent 看动效）" },
+      movie_n = { type = "number", description = "scenario+movie：缩略图抽几帧，默认 12" },
       out = { type = "string", description = "产物根目录（默认 <cwd>/out）" },
     },
   },
@@ -64,6 +67,47 @@ function M.run(args, env)
     local rc, out = run("luajit tests/selftest.lua", cwd)
     return string.format('{"ok":%s,"exit_code":%d,"report":%s}',
       rc == 0 and "true" or "false", rc, q(out))
+  end
+
+  -- scenario：声明式用例（scenarios/*.json：script + expect + golden）
+  -- 返回 brief（短）+ owner/file/hint/next（归因与下一步），log_tail 只在 verbose 时给。
+  if action == "scenario" then
+    local parts = { "luajit tests/agent.lua" }
+    if args.name == "all" then
+      parts[#parts + 1] = "--all"
+    elseif args.name and args.name ~= "" then
+      parts[#parts + 1] = "--scenario " .. q(args.name)
+      if args.script and args.script ~= "" then parts[#parts + 1] = "--script " .. q(args.script) end
+    elseif args.script and args.script ~= "" then
+      parts[#parts + 1] = "--script " .. q(args.script)
+    else
+      parts[#parts + 1] = "--list"
+    end
+    if args.layers and args.layers ~= "" then parts[#parts + 1] = "--layers " .. q(args.layers) end
+    if args.bless then parts[#parts + 1] = "--bless" end
+    if args.strict then parts[#parts + 1] = "--strict" end
+    if args.verbose then parts[#parts + 1] = "--verbose" end
+    if args.movie then
+      parts[#parts + 1] = "--movie"
+      if args.movie_n then parts[#parts + 1] = tostring(args.movie_n) end
+    end
+    if args.out and args.out ~= "" then parts[#parts + 1] = "--out " .. q(args.out) end
+    local rc, out = run(table.concat(parts, " "), cwd)
+    local line = out:match("({.*})")
+    if not line then
+      return string.format('{"ok":false,"failed_gate":"tooling","exit_code":%d,"log_tail":%s}', rc, q(out:sub(-1500)))
+    end
+    return line
+  end
+
+  -- doctor：环境自检一次看全
+  if action == "doctor" then
+    local rc, out = run("luajit tests/agent.lua --doctor", cwd)
+    local line = out:match("({.*})")
+    if not line then
+      return string.format('{"ok":false,"failed_gate":"tooling","exit_code":%d,"log_tail":%s}', rc, q(out:sub(-1000)))
+    end
+    return line
   end
 
   if action == "play" then
