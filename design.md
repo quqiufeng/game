@@ -61,7 +61,7 @@
                       └───────────────┬──────────────────────────────┘
                                       │ 同一份输入脚本（session 契约）
         ┌─────────────────────────────┴─────────────────────────────┐
-        │  L4 门禁层  bin/gate.sh（退出码 0/1 + failed_gate 归因）      │
+        │  L4 门禁层  luajit tests/gate.lua（退出码+failed_gate 归因） │
         └───────┬─────────────────────────────────────┬─────────────┘
                 │                                     │
    ┌────────────┴───────────┐          ┌──────────────┴──────────────┐
@@ -229,8 +229,7 @@ apply_input(tick)  →  sim_step(tick)  →  sync_view()  →  emit_state()  →
   sim/run.lua                     # L0 入口：--script / --json / --replay / --trace-out
   godot/                          # L2 Godot 4.8 渲染层（GDScript 薄层）
     project.godot main.tscn main.gd tests/assert.gd
-  bin/                            # gate.sh sim.sh play.sh movie.sh
-  tests/                          # L4 门禁脚本 + 坏输入夹具
+  tests/                          # L4 门禁 + 入口（gate/play/movie/selftest.lua）+ 坏输入夹具
   test/golden/                    # 视觉基线（容差档 + 可选严格档）
   out/run_<id>/                   # ★ 产物统一落这里（state.json / trace.jsonl / PNG / log.txt）
 ```
@@ -249,9 +248,9 @@ apply_input(tick)  →  sim_step(tick)  →  sync_view()  →  emit_state()  →
 | **M0** | 本文 + 环境基线（1.1 已验表） | `design.md` 存在 |
 | **M1** | **契约冻结**：词表 + `sim_state`/`render_diag` 拆分 + 哈希规则 + 归因/退出码字典 + 单步时序 | §4/§5 无歧义，`schema_version=1` |
 | **M2a** | **L0 Sim 确定性自检**：纯 Lua Sim + `--script`/`--json`/`--replay` + canonical 哈希 | 同脚本跑两遍 `sim_hash` 相同；`luajit sim/run.lua --replay` rc=0 |
-| **M2** | Godot 4.8 渲染层吃同一份脚本（`SCRIPT=` 驱动，trace 回放投影） | `SCRIPT=… godot --path godot --fixed-fps 60` rc=0 且 PNG/JSON 落盘 ✅已验 |
+| **M2** | Godot 4.8 渲染层吃同一份脚本（`TRACE=/PLAN=/OUT=` 驱动，trace 回放投影） | `luajit tests/play.lua "<script>" <outdir>` rc=0 且 PNG/JSON 落盘 ✅已验 |
 | **M3** | **tick 对齐**：L0 与 L2 关键字段一致（先逻辑态，再单独验渲染探针） | 同脚本同 `sim_hash`，`diff` 为空 |
-| **M4** | 八层门禁脚本化（`bin/gate.sh`，`failed_gate` 归因） | exit 0/1；**6 个坏输入夹具全红**（§5 清单） |
+| **M4** | 八层门禁脚本化（`luajit tests/gate.lua`，`failed_gate` 归因） | exit 0/1；**6 个坏输入夹具全红**（§5 清单） |
 | **M5** | 封 lite 工具 `iso_game{sim\|play\|shot\|movie\|diff}` | lite 一次调用拿到三元组，不看日志就能决定下一步 |
 | **M6** | `--write-movie` 逐帧 + 缩略图网格 | 一张网格图看完 40 帧 |
 

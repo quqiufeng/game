@@ -1,8 +1,14 @@
 -- tests/gate.lua —— 八层门禁（design.md §5）
--- 用法：bin/gate.sh --script "right:30;pick;ult;wait:120" [--layers sim,replay,...]
+-- 用法：luajit tests/gate.lua --script "right:30;pick;ult;wait:120" [--layers sim,replay,...]
 --        [--name golden_name] [--strict] [--bless] [--bad swallow_log|freeze|coord|sprites|short_frames|hash]
 -- 输出：一行 JSON（三元组 ok/failed_gate/exit_code/...），退出码见 §5 映射表。
-local ROOT = (arg[0]:match("^(.*)/tests/gate%.lua$")) or "."
+-- 不用 sh 包装：luajit 是全局命令，真身在仓库根跑 `luajit tests/gate.lua ...` 即可。
+local ROOT = (arg[0] or "tests/gate.lua"):match("^(.*)tests/gate%.lua$") or ""
+ROOT = ROOT:gsub("/$", "")
+-- ROOT 必须是绝对路径：RUN 目录会传给 Godot（它 cwd 切到 --path godot/，相对路径打不开）
+if ROOT == "" or ROOT == "." then
+  local p = io.popen("pwd"); ROOT = (p:read("*l") or "."):gsub("%s+$", ""); p:close()
+end
 package.path = ROOT .. "/sim/game/?.lua;" .. package.path
 local json = require("json")
 local sha = require("sha256")
@@ -298,6 +304,25 @@ end
 inject_bad()
 
 -- ---------- pixdiff 助手（Godot headless） ----------
+-- pHash 汉明距离：两个 16 位 hex 串（dHash 64bit）逐位异或
+local function phash_hamming(a, b)
+  if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then return 64 end
+  local d = 0
+  for i = 1, #a do
+    local x = tonumber(a:sub(i, i), 16)
+    local y = tonumber(b:sub(i, i), 16)
+    if not x or not y then return 64 end
+    local v = 0
+    for k = 0, 3 do
+      local ba = math.floor(x / math.pow(2, k)) % 2
+      local bb = math.floor(y / math.pow(2, k)) % 2
+      if ba ~= bb then v = v + 1 end
+    end
+    d = d + v
+  end
+  return d
+end
+
 local function pixdiff(a, b)
   local cmd = string.format("A=%q B=%q %q --headless --path godot --script res://tests/pixdiff.gd", a, b, GODOT)
   local rc, out = run(cmd, 30)
@@ -433,7 +458,22 @@ if want.visual and not failed_gate then
     elseif (d.ssim or 0) < 0.98 then
       fail("visual", string.format("SSIM=%.4f < 0.98 (golden=%s)", d.ssim or 0, gname))
     else
-      notes[#notes + 1] = string.format("ssim=%.4f", d.ssim or 0)
+      -- 第 8 层第二判据：pHash（dHash 64bit）汉明距离 —— 抓「SSIM 还挺高但结构变了」
+      local hd = phash_hamming(d.phash_a or d.phash, d.phash_b or d.phash)
+      -- 第 8 层第三判据：关键 ROI —— HUD 带 / 棋盘各自容差
+      local roi = d.roi or {}
+      local hud = roi.hud or {}
+      local board = roi.board or {}
+      if d.phash and hd > 12 then
+        fail("visual", string.format("pHash 汉明=%d > 12 (golden=%s)", hd, gname))
+      elseif (hud.ssim or 1) < 0.97 then
+        fail("visual", string.format("ROI hud ssim=%.4f < 0.97（HUD 变了，golden=%s）", hud.ssim or 0, gname))
+      elseif (board.ssim or 1) < 0.97 then
+        fail("visual", string.format("ROI board ssim=%.4f < 0.97（棋盘变了，golden=%s）", board.ssim or 0, gname))
+      else
+        notes[#notes + 1] = string.format("ssim=%.4f phash_hd=%d roi_hud=%.4f roi_board=%.4f",
+          d.ssim or 0, hd, hud.ssim or 0, board.ssim or 0)
+      end
     end
   end
 end

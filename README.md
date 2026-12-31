@@ -14,16 +14,32 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 
 | 命令 | 作用 |
 |---|---|
-| `bin/sim.sh --script "right:30;pick;ult;wait:60" --json --replay` | **L0 纯 Lua Sim**（毫秒级）：确定性哈希 / 回放自检 |
-| `bin/play.sh "<script>" out/play` | **L2 Godot 4.8 渲染层**：吃 L0 的 trace/plan 投影落 state/PNG |
-| `bin/gate.sh --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
-| `tests/selftest.sh` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
-| `bin/movie.sh "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
-| `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|movie}`）拿到三元组 |
+| `luajit sim/run.lua --script "right:30;pick;ult;wait:60" --json --replay` | **L0 纯 Lua Sim**（毫秒级）：确定性哈希 / 回放自检 |
+| `luajit tests/play.lua "<script>" out/play` | **L2 Godot 4.8 渲染层**：吃 L0 的 trace/plan 投影落 state/PNG |
+| `luajit tests/gate.lua --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
+| `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
+| `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
+| `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|shot\|diff\|movie}`）拿到三元组；`shot` 出单帧 png，`diff` 给两图的 mean/peak/changed_frac/ssim/phash/roi |
 
 产物统一落 `out/run_<run_id>/`（`gate_final.json`/`gate_last.json`/`gate_a.png`/`gate_b.png`/`trace.jsonl`/`plan.json`/`log.txt`），只保留最近 10 次。
 
-目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs}.gd）· `tests/gate.lua` · `bin/` · `test/golden/`。
+目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs}.gd）· `tests/{gate,play,movie,selftest}.lua` · `test/golden/`。
+
+**没有 sh 包装**：`luajit` 是全局命令，入口就是 `luajit tests/gate.lua …` / `luajit tests/selftest.lua` / `luajit tests/play.lua …` / `luajit tests/movie.lua …` / `luajit sim/run.lua …`，一律在仓库根跑（`gate.lua` 会把 ROOT 算成绝对路径，因为 RUN 目录要传给 Godot）。
+
+**L2 用的是引擎真节点**（不是一块 immediate-mode 画布），但状态仍 100% 来自 L0 的 trace：
+
+| 引擎能力 | 用在哪 |
+|---|---|
+| `TileMapLayer` + `TileSet` + `TileSetAtlasSource` | 棋盘格（程序生成 40×40 格砖） |
+| `AnimatedSprite2D` + `SpriteFrames` | 单位（`pause()` 掉自身计时，帧号由 L0 的 tick 推 → 确定性） |
+| `ColorRect`（Control） | 血条 |
+| `PointLight2D` + `GradientTexture2D` | 玩家光晕（2D 光照） |
+| `GPUParticles2D` + `ParticleProcessMaterial` | 技能/击杀爆点（`use_fixed_seed=true`，可复现；`render_diag.nparts/npops` 计数） |
+| `AudioStreamPlayer` + `AudioStreamWAV` | 刷波/击杀音（程序生成 PCM；`ISO_AUDIO=0` 可关） |
+| `CanvasLayer` + `Label` | HUD |
+
+`godot/player_dot.gd` 是玩家圆点+选中环的子节点（父节点的 `_draw` 会被 TileMapLayer 盖住）。
 
 ## 设计骨架（详见 design.md）
 

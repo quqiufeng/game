@@ -17,6 +17,8 @@ func _initialize() -> void:
 			continue
 		var cls: String = parts[0]
 		var name: String = parts[1]
+		if name == "new":
+			continue     # 构造器/对象内建方法不在 ClassDB 里
 		if not ClassDB.class_exists(cls):
 			continue      # 不是引擎类（局部变量/自定义类）→ 跳过
 		checked += 1
