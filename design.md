@@ -24,6 +24,7 @@
 |---|---|
 | Godot 官方脚本只有 GDScript + C#；**不内置 Lua** | 官方文档；扩展走 GDExtension(C/C++/Rust) |
 | 本机已装 **Godot 4.8-stable** 官方编辑器二进制 | `~/godot/Godot_v4.8-stable_linux.x86_64`（138MB，`--version` → `4.8.stable.official.6b1d9928d`） |
+| **引擎源码就在盘上（与二进制同版本 4.8-stable）**，查 C++ 实现/自编直接用 | `~/iso_gen/godot/godot-4.8-stable`（432M，官方 tarball 解压，无 `.git`；`version.py` = 4.8/0/stable，`SConstruct`+`core/`+`scene/`+`servers/`+`modules/`+`platform/` 齐备）。换个版本 = 下 `https://github.com/godotengine/godot/releases/download/4.8-stable/godot-4.8-stable.tar.xz`（56,962,816 字节）解到同目录。**盘上只留 4.8**：老的 4.7.2 源码树和它编的 `libgodot-4.7.2-stable.so` 都已删（用户要求），route A/C 要用 libgodot 得从这份 4.8 源码自己编 |
 | `godot3` **没装过**（apt 里只是候选 3.5.2） | `dpkg -l \| grep godot` 无输出 |
 | headless 断言可用 | `--headless --path . --script res://tests/assert.gd`（`extends SceneTree`，`quit(0/1)`）→ rc=0 + `ASSERT PASS` |
 | 输入注入 + 视口截图可用 | 真显示模式跑 `--fixed-fps 60`，`Input.action_press("ui_right")` + `await RenderingServer.frame_post_draw` + `get_viewport().get_texture().get_image().save_png()` → 640×360 PNG |

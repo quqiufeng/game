@@ -26,6 +26,8 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 
 目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs,caps}.gd）· `tests/{gate,play,movie,selftest,caps}.lua` · `test/golden/`。
 
+**引擎在哪**：渲染跑官方二进制 `~/godot/Godot_v4.8-stable_linux.x86_64`；**同版本源码在盘上** `~/iso_gen/godot/godot-4.8-stable`（432M，`version.py` = 4.8/0/stable，查 C++ 实现/自编直接用）。盘上**只有 4.8**：老 4.7.2 源码树与它编的 `libgodot.so` 都已删，route A/C 要 libgodot 就从这份 4.8 源码自己编。
+
 **没有 sh 包装**：`luajit` 是全局命令，入口就是 `luajit tests/gate.lua …` / `luajit tests/selftest.lua` / `luajit tests/play.lua …` / `luajit tests/movie.lua …` / `luajit sim/run.lua …`，一律在仓库根跑（`gate.lua` 会把 ROOT 算成绝对路径，因为 RUN 目录要传给 Godot）。
 
 **L2 用的是引擎真节点**（不是一块 immediate-mode 画布），但状态仍 100% 来自 L0 的 trace：
