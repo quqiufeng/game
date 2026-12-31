@@ -10,6 +10,21 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `*.gif` | 动画素材生成链路的**实测产物**（16 帧 / 512×512，4×4 接触表）：knight（骑士）、viking（维京）、diffwalk（动作幅度） |
 | `gd_a.png` / `gd_mov5.png` | Godot 4.8 探针截图（headless 断言 + 输入注入 + 视口截图 实测） |
 
+## 已实现（M0–M6，design.md §8）
+
+| 命令 | 作用 |
+|---|---|
+| `bin/sim.sh --script "right:30;pick;ult;wait:60" --json --replay` | **L0 纯 Lua Sim**（毫秒级）：确定性哈希 / 回放自检 |
+| `bin/play.sh "<script>" out/play` | **L2 Godot 4.8 渲染层**：吃 L0 的 trace/plan 投影落 state/PNG |
+| `bin/gate.sh --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
+| `tests/selftest.sh` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
+| `bin/movie.sh "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
+| `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|movie}`）拿到三元组 |
+
+产物统一落 `out/run_<run_id>/`（`gate_final.json`/`gate_last.json`/`gate_a.png`/`gate_b.png`/`trace.jsonl`/`plan.json`/`log.txt`），只保留最近 10 次。
+
+目录：`sim/game/`（config/sim/json/sha256 纯 Lua 唯一真相）· `sim/run.lua`（L0 入口）· `godot/`（main.gd 薄投影 + tests/{assert,pixdiff,api_check,thumbs}.gd）· `tests/gate.lua` · `bin/` · `test/golden/`。
+
 ## 设计骨架（详见 design.md）
 
 - **一条命令跑完**「断言 → 回放 → 截图 → 看图 → 改」，每次调用返回三元组：**状态 JSON + 图片路径 + 日志尾**，退出码即判据（0 绿 / 非 0 红 + `failed_gate` 归因）。

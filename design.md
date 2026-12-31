@@ -16,6 +16,10 @@
 
 ## 1. 事实底座（先钉死，省得后面重复争）
 
+> 分两类：**本机已验**（这台机器、这个版本上实测）· **跨项目前提**（设计依赖但换机器/版本要复核）。
+
+### 1.1 本机已验（2026-12-31，Linux + RTX 3080）
+
 | 事实 | 证据 |
 |---|---|
 | Godot 官方脚本只有 GDScript + C#；**不内置 Lua** | 官方文档；扩展走 GDExtension(C/C++/Rust) |
@@ -96,39 +100,54 @@ quit            结束（返回 0）
 
 **纪律：全部绑定逻辑 tick（`--fixed-fps 60`），不绑真实时间/渲染帧号**——hitstop、输入缓冲、边界滑移会让按帧硬塞的脚本漂移。headless 与渲染侧必须同 tick 同结果，否则视为门禁失败。
 
-### 4.2 state.json（两边字段对齐）
+**单步时序（钉死，两边都照这个顺序，不许在别处抓图/落态）**：
 
 ```
+apply_input(tick)  →  sim_step(tick)  →  sync_view()  →  emit_state()  →  capture_shot()
+  读本 tick 输入      纯逻辑推进 1 tick    把 state 投影到画面     state: 在这步落盘   shot: 在这步落盘
+```
+`shot:` 与 `state:` **同一 tick 语义**：先落态再抓图（抓到的图反映的就是这份 state）。`frame_post_draw` 只用于等像素落盘，不改变 tick 归属。
+
+### 4.2 state.json：`sim_state` 与 `render_diag` 必须分开
+
+```jsonc
 {
-  "engine": "godot|luajit", "frame": 120, "tick": 120,
-  "cam": {"ox":..,"oy":..,"s":..},
-  "board": {"rows":8,"cols":10},
-  "resource": 12.0, "wave": 3, "over": false, "winner": null,
-  "bases": {"left": 120, "right": 90},
-  "units": [{"x":..,"lane":..,"side":"left","kind":"sword","hp":..,"max":..,"sx":..,"sy":..}],
-  "nparts": 0, "npops": 0,
-  "geom": {"hudH": 52, "sprRows": 1.5, "canvas": {"w":1280,"h":800}},
-  "sprites": 8, "nbframes": 32
+  "schema_version": 1,
+  "engine": "luajit|godot",          // 只做记录，不参与哈希
+  "sim_state": {                     // ★ 唯一真相：跨引擎比对 / 哈希都只对这个对象
+    "tick": 120, "player": {"x": 1.0, "y": 2.0, "r": 0.5},
+    "selected": null, "resource": 12.0, "wave": 3, "over": false, "winner": null,
+    "bases": {"left": 120, "right": 90},
+    "units": [{"id":1,"x":..,"lane":..,"side":"left","kind":"sword","hp":..,"max":..}]
+  },
+  "sim_hash": "…",                   // = sha256(canonical(sim_state))，canonical 见下
+  "render_diag": {                   // ★ 仅 L2 探针，不进哈希（L0 不产、可为空）
+    "frame": 120, "cam": {"ox":..,"oy":..,"s":..},
+    "geom": {"hudH": 52, "sprRows": 1.5, "canvas": {"w":1280,"h":800}},
+    "sprites": 8, "nbframes": 32, "nparts": 0, "npops": 0
+  }
 }
 ```
-`sprites`/`nbframes` 这两个是「静默消失」探针：贴图一个没加载时数值全对但单位不见了，必须有可断言量。
-`cam/geom` 是「看着像但偏了」探针（构图裁切）。
+**canonical 化规则**（哈希的唯一算法）：键按字典序、数值统一 `%.4f`、整数值写成整数、数组按原序、`null` 写 `null`、无空白。
+**谁参与哈希**：只有 `sim_state`。`engine` / `render_diag` / 时间戳 / 路径 / 渲染探针**必须剔除**（否则 `sprites` 一变哈希就变，跨引擎永远比不上）。
+`render_diag.sprites`/`nbframes` 是「静默消失」探针（贴图没加载时数值全对但单位不见了）；`cam/geom` 是「看着像但偏了」探针（构图裁切）。
 
 ### 4.3 工具返回（agent 侧三元组）
 
-```
+```jsonc
 {
   "ok": true,
-  "failed_gate": null,          // "sim" | "replay" | "state" | "motion" | "visual" | "log" | "api" | "timeout" | "crash"
+  "failed_gate": null,          // 见 §5 映射表
   "exit_code": 0,
   "duration_ms": 4210,
   "run_id": "r-20261231-141502-7f3a",
-  "state": "/tmp/run_<id>/state.json",   // 大载荷只给路径 + 摘要
+  "state": "out/run_<id>/state.json",   // 大载荷只给路径 + 摘要
   "summary": {"wave":3,"resource":12.0,"units":7,"winner":null},
-  "shots": ["/tmp/run_<id>/a.png"],
+  "shots": ["out/run_<id>/a.png"],
   "log_tail": "…last 6 lines…", "log_truncated": false
 }
 ```
+**产物路径统一**：`out/run_<id>/`（可被 `ISO_GAME_OUT_DIR` 覆盖）；**不再用 `/tmp`**。
 纪律：
 - **不把大 JSON 塞进模型上下文**——给路径 + 摘要，按需 `read`；
 - 每次调用独立 `run_id` 目录（防并发覆盖 / 残留锁），跑完保留最后 N 次；
@@ -136,22 +155,47 @@ quit            结束（返回 0）
 
 ---
 
-## 5. 门禁七层（每层可单独跑，退出码 0/1）
+## 5. 门禁八层（每层可单独跑，退出码 0/1）
 
-| # | 层 | 拦什么 | 实现 |
-|---|---|---|---|
-| 1 | **Sim 断言** | 玩法逻辑错（数值/规则/胜负） | `luajit .../run.lua --script … --json`（毫秒级） |
-| 2 | **回放一致性** | 不确定性（同样输入不同结果） | `--replay`；两边各跑两遍比 state 哈希 |
-| 3 | **日志门禁** | 「跑到了、抛了、又被吞掉」退出码仍是 0 | grep `SCRIPT ERROR\|Lua Error\|attempt to (call\|index) a nil`，排掉引擎自带噪声 |
-| 4 | **帧到齐 / 事件窗口** | 卡死、跑飞、假阳性 | 帧数到齐；关键事件（技能/命中/结算）的帧区间要对得上 state 时间线 |
-| 5 | **动效曲线阈值** | 「画面静止但没报错」 | 平均变化/峰值/近似静止计数；补位移上下界防瞬移作弊 |
-| 6 | **状态不变式** | 相机/单位/HP 关系成立（看着像数值错） | 吃 `state.json` 断言 |
-| 7 | **视觉容差** | 真的画错了 | **SSIM / pHash + 关键 ROI 阈值**（替代逐字节 golden） |
+| # | 层 | `failed_gate` | 拦什么 | 实现 |
+|---|---|---|---|---|
+| 1 | **Sim 断言** | `sim` | 玩法逻辑错（数值/规则/胜负） | `luajit sim/run.lua --script … --json`（毫秒级） |
+| 2 | **回放一致性** | `replay` | 不确定性（同样输入不同结果） | `--replay` 跑两遍比 `sim_hash` |
+| 3 | **日志门禁** | `log` | 「跑到了、抛了、又被吞掉」退出码仍是 0 | grep `SCRIPT ERROR\|Lua Error\|attempt to (call\|index) a nil`，排掉引擎自带噪声 |
+| 4 | **帧到齐 / 事件窗口** | `frame` | 卡死、跑飞、假阳性 | 帧数到齐；关键事件（技能/命中/结算）的帧区间对得上 state 时间线 |
+| 5 | **动效曲线阈值** | `motion` | 「画面静止但没报错」 | 平均变化/峰值/近似静止计数；补位移上下界防瞬移作弊 |
+| 6 | **状态不变式** | `state` | 相机/单位/HP 关系成立（看着像数值错） | 吃 `state.json` 的 `sim_state` 断言 |
+| 7 | **tick 对齐** | `align` | 两边同脚本不同结果 | `sim_hash` 逐 tick 相等（Godot 侧落 `state.json` 后比） |
+| 8 | **视觉容差** | `visual` | 真的画错了 | **SSIM / pHash + 关键 ROI 阈值**（替代逐字节 golden） |
+
+**API 存在性**（`api`，第 9 项，静态检查）：源码里每个 `Class.method` 都在引擎里——拦「改名/删除，不必等跑到那行」；纯静态，不跑游戏。
+
+**`failed_gate` ↔ 退出码（固定映射，不许自创）**
+
+| `failed_gate` | exit_code | 含义 / 下一步 |
+|---|---|---|
+| `null` | 0 | 全绿 |
+| `sim` | 10 | 逻辑错 → 改 Sim |
+| `replay` | 11 | 不确定 → 查随机/浮点/遍历序 |
+| `align` | 12 | 两边 tick 不一致 → 查投影层有没有偷跑逻辑 |
+| `state` | 13 | 不变式破 → 看 state.json |
+| `frame` | 14 | 帧没到齐/事件窗口错 → 查卡死/await |
+| `motion` | 15 | 画面静止/瞬移 → 查动画/VFX 是否被调 |
+| `log` | 16 | 日志有错被吞 → 读 log_tail |
+| `api` | 17 | 用了不存在的引擎 API |
+| `visual` | 18 | 画面容差超阈 |
+| `timeout` | 124 | 硬超时（卡死） |
+| `crash` | 134/139 | 引擎/FFI 级崩（SIGABRT/SIGSEGV） |
 
 **golden 修订（重要）**：逐字节比对对 AI 迭代**必然过脆**（驱动微调、抗锯齿、字体 hinting、编码参数都红），红了 AI 会去「调渲染参数凑字节」，直接劣化画质。→ 默认档用容差；逐字节保留为 `--strict` 手动档。
-**API 存在性**层保留（源码里每个 `Class.method` 都在引擎里），它拦的是「改名/删除，不必等跑到那行」。
 
-**判别器要自证**：判定器自己必须先能抓住人造坏输入，否则它会被削弱成永真而没人发现。
+**判别器要自证（坏输入夹具清单，缺一不可）**：判定器必须能抓住这 6 种人造坏输入，抓不住就不算门禁——
+① 吞错日志（`print` 一句 error 但 exit 0）→ 层 3 红；
+② 冻结帧（画面 10 帧全同）→ 层 5 红；
+③ 单位坐标偏移（state 里 x 漂 5）→ 层 6 红；
+④ 贴图缺失（`sprites=0`）→ 层 7/8 红；
+⑤ 帧数不足（要求 120 帧只跑 60）→ 层 4 红；
+⑥ 两边哈希不等（手工改 Godot state 一个字段）→ 层 7 红。
 
 ---
 
@@ -160,13 +204,17 @@ quit            结束（返回 0）
 ```
 每次调用 → setsid 子进程 + 硬超时 + 产物落 run_id 目录
   断言：15s    截帧/play：60s    --write-movie：120s
-超时 → SIGTERM → 等 2s → SIGKILL（杀进程组）
+超时 → SIGTERM → 等 2s → SIGKILL（杀整个进程组：kill -TERM -<pgid>）
+收尾 → 校验 pgid 已空（ps -o pgid= -g <pgid> 无行），否则再 KILL 一次；
+        删 out/run_<id>/lock（run_id 锁文件），残留锁会让下一次同 id 调用假死
 ```
 失败分桶：
-- `EXIT_TIMEOUT` — 卡死/死循环/引擎弹阻塞框
-- `SIGSEGV / SIGABRT` — 引擎或 FFI 级崩（**先禁改渲染胶水**，查资源/输入）
-- `ASSERT_FAIL` — 喂回给 AI 改逻辑
+- `EXIT_TIMEOUT`(124) — 卡死/死循环/引擎弹阻塞框
+- `SIGSEGV(139) / SIGABRT(134)` — 引擎或 FFI 级崩（**先禁改渲染胶水**，查资源/输入）
+- `ASSERT_FAIL`(10..18) — 喂回给 AI 改逻辑（按 §5 映射表定位）
 - `GATE_FAIL` — 门禁红（带 `failed_gate` 指明哪层）
+
+`log_tail` 截断策略：**只取最后 40 行 / 4000 字节**，超了写 `log_truncated: true` 并把全文留 `out/run_<id>/log.txt`（路径给在返回里，不塞进上下文）。
 
 ---
 
@@ -175,15 +223,18 @@ quit            结束（返回 0）
 ```
 ~/godot/                          # 引擎（下载解压即用，不入仓库）
   Godot_v4.8-stable_linux.x86_64
-probe/                            # 最小样例（已实测三条路）
-  project.godot main.tscn main.gd tests/assert.gd out/
-<项目>/
+<仓库>/
   sim/game/                       # L0 纯 Lua Sim（引擎无关，唯一真相）
-  game/godot/                     # L2 Godot 4.8 渲染层（GDScript 薄层）
-  tests/                          # L4 门禁脚本 + assert.gd
+    config.lua sim.lua json.lua
+  sim/run.lua                     # L0 入口：--script / --json / --replay / --trace-out
+  godot/                          # L2 Godot 4.8 渲染层（GDScript 薄层）
+    project.godot main.tscn main.gd tests/assert.gd
+  bin/                            # gate.sh sim.sh play.sh movie.sh
+  tests/                          # L4 门禁脚本 + 坏输入夹具
   test/golden/                    # 视觉基线（容差档 + 可选严格档）
-  out/run_<id>/                   # 产物（state.json / PNG / log）
+  out/run_<id>/                   # ★ 产物统一落这里（state.json / trace.jsonl / PNG / log.txt）
 ```
+产物文件名约定：`state.json`（末态）· `trace.jsonl`（逐 tick 的 sim_state）· `a.png`…（shot 步骤）· `log.txt`（子进程 stdout+stderr 全文）· `lock`（run_id 锁，收尾删）。
 
 **编辑纪律**：AI 只写文本（`.tscn`/`.tres`/`.gd`/`.lua`），资源导入用 `godot --headless --import --quit`；**全程不开编辑器 GUI**（开了就变成「怎么让 AI 点编辑器」）。
 
@@ -191,15 +242,18 @@ probe/                            # 最小样例（已实测三条路）
 
 ## 8. 里程碑与验收判据
 
+> 顺序按评审调整：**先把 L0 Sim 的确定性和哈希自检立住（M2a），再让 Godot 侧吃同一份脚本**——否则会先做出一个不可对齐的脚本方言。
+
 | | 内容 | 验收（可跑出一条命令） |
 |---|---|---|
-| **M0** | 本文 | — |
-| **M1** | 契约落纸：输入脚本词表 + state.json schema + 返回三元组 | `docs/design.md` 定稿 |
-| **M2** | Godot 4.8 渲染层吃同一份脚本（`SCRIPT=` 环境变量驱动） | `SCRIPT="right:30;shot:…;state:…;quit" godot --path . --fixed-fps 60` rc=0 且 PNG/JSON 落盘 ✅已验 |
-| **M3** | headless Sim 与 Godot 侧 **tick 对齐**（同脚本同 state 哈希） | 两边各跑同一脚本，`diff` 为空 |
-| **M4** | 七层门禁脚本化（`bin/gate.sh`，`failed_gate` 归因） | 退出码 0/1；人造坏输入能红 |
-| **M5** | 封成 lite 工具 `iso_game{sim\|play\|shot\|movie\|diff}` | lite 一次调用拿到三元组，AI 能不看日志就决定下一步 |
-| **M6** | `--write-movie` 逐帧 + 缩略图网格（帧对齐动画验收） | 一张网格图看完 40 帧 |
+| **M0** | 本文 + 环境基线（1.1 已验表） | `design.md` 存在 |
+| **M1** | **契约冻结**：词表 + `sim_state`/`render_diag` 拆分 + 哈希规则 + 归因/退出码字典 + 单步时序 | §4/§5 无歧义，`schema_version=1` |
+| **M2a** | **L0 Sim 确定性自检**：纯 Lua Sim + `--script`/`--json`/`--replay` + canonical 哈希 | 同脚本跑两遍 `sim_hash` 相同；`luajit sim/run.lua --replay` rc=0 |
+| **M2** | Godot 4.8 渲染层吃同一份脚本（`SCRIPT=` 驱动，trace 回放投影） | `SCRIPT=… godot --path godot --fixed-fps 60` rc=0 且 PNG/JSON 落盘 ✅已验 |
+| **M3** | **tick 对齐**：L0 与 L2 关键字段一致（先逻辑态，再单独验渲染探针） | 同脚本同 `sim_hash`，`diff` 为空 |
+| **M4** | 八层门禁脚本化（`bin/gate.sh`，`failed_gate` 归因） | exit 0/1；**6 个坏输入夹具全红**（§5 清单） |
+| **M5** | 封 lite 工具 `iso_game{sim\|play\|shot\|movie\|diff}` | lite 一次调用拿到三元组，不看日志就能决定下一步 |
+| **M6** | `--write-movie` 逐帧 + 缩略图网格 | 一张网格图看完 40 帧 |
 
 ---
 
