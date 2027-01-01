@@ -1715,3 +1715,34 @@ REPLAY OK ticks=2000 h=8dfe3b12…      ← 通过时的行也多了 ticks=（�
 - 坑：改 `sim/run.lua` 时别用「从某行截到文件尾整段替换」（我第一次就这么写，把文件尾的
   `if o.json then print(g:state_json()) end` 一起吃掉了 → gate 报 `sim --json 输出不是合法 JSON`，
   7 个夹具全红在 sim 层）。
+
+### 12.19 借 Bevy/Flecs 的 snapshot/restore：时间旅行 + 从任意 tick 分叉（2027-01-01）
+
+**借什么**：Bevy/Flecs 的 snapshot 思路 —— 整局状态是数据，随时能拍下来、恢复回去、从那儿分叉。
+我们原来只能「从头跑脚本」，想试「第 2000 tick 换个走位会怎样」得把前面 2000 tick 重跑一遍。
+
+**改法**（纯 Lua，不动玩法 / 不改 `sim_hash` / 画面逐字节不变）：
+- `sim/game/sim.lua`：`g:snapshot()` → 纯数据表（tick/keys/player/units/nid/resource/wave/over/winner/
+  selected/bases/ult_cd/whirl_cd，**不含** events/log，那两个不是状态）；`sim.restore(snap)` → 新的 g
+  （**深拷贝**，不改原快照，所以同一快照能分叉多次）。
+- `sim/game/json.lua` 新增 `M.encode_exact(v)`：数值用 `%.17g`（其余同 canonical）。
+- `sim/run.lua` 两个开关：`--snap-out P`（跑完拍快照写盘）、`--from-snap P`（从快照接着跑）。
+
+**踩到的坑（这条最重要）：canonical `json.encode` 会把数值钉到 4 位小数**
+（`num()` 里 `math.floor(|v|*10000+0.5)/10000`，为了让哈希幂等）——拿它存快照，
+斜着走时 `x/y` 是 `math.sqrt` 出来的无理数 → 恢复后被四舍五入 → **restore 出来的局立刻走偏**。
+所以快照必须走 `encode_exact`（`%` 17 位有效数字）。
+判别器自证把这条也写成了断言（`tests/snapshot.lua` 的 D）：
+「全精度快照恢复后 40 tick 斜走 sim_hash 全等」+「canonical 快照**确实**会走偏」——两条同时成立。
+
+**判据**：`luajit tests/snapshot.lua` → `SNAP OK ticks=200 snap_at=80 snap_bytes=229 branches=2`
+（A 恢复→继续跑 120 tick 逐 tick sim_hash 全等 / B JSON 往返字节不变 / C 深拷贝+分叉独立 / D 精度）。
+CLI 等价：`--script "right:60;wait:2040"` 与 `"right:60;wait:1940" --snap-out` 之后
+`--script "wait:100" --from-snap` 的 `sim_hash` **同一个**（`19409b57…`，实测）。
+
+**量了再说（诚实）**：这刀**不是性能优化**。2000 tick 全跑 2.7~3.1ms vs 从快照跑 100 tick 1.7~2.0ms
+——差的那 1ms 基本是 luajit 进程启动，纯 sim 本来就快到没意义（AGENTS §3 已证：sim 2000 tick=1ms）。
+它的收益是**能力**：不必重跑前缀就能分叉/时间旅行，给「agent 自己试探不同走位」开了口子。
+
+**回归**：`tests/selftest.lua` → 7/7 PASS；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0
+roi_hud=1.0000 roi_board=1.0000`（玩法/哈希没动）；`tests/snapshot.lua` → 6 条断言全绿 rc=0。

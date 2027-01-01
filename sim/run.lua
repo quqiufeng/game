@@ -13,7 +13,8 @@ local json = require("json")
 local sha = require("sha256")
 
 local function parse_args()
-  local o = { script = "", json = false, replay = false, trace_out = "", plan_out = "", out = "." }
+  local o = { script = "", json = false, replay = false, trace_out = "", plan_out = "", out = ".",
+              snap_out = "", from_snap = "" }
   local i = 1
   while i <= #arg do
     local a = arg[i]
@@ -23,6 +24,8 @@ local function parse_args()
     elseif a == "--trace-out" then i = i + 1; o.trace_out = arg[i] or ""
     elseif a == "--plan-out" then i = i + 1; o.plan_out = arg[i] or ""
     elseif a == "--out" then i = i + 1; o.out = arg[i] or "."
+    elseif a == "--snap-out" then i = i + 1; o.snap_out = arg[i] or ""
+    elseif a == "--from-snap" then i = i + 1; o.from_snap = arg[i] or ""
     end
     i = i + 1
   end
@@ -30,7 +33,15 @@ local function parse_args()
 end
 
 local o = parse_args()
-local g = sim.new()
+-- --from-snap：从快照接着跑（不从头重放；tick 从快照那一刻继续）
+local g
+if o.from_snap ~= "" then
+  local f = assert(io.open(o.from_snap, "r"), "打不开快照: " .. o.from_snap)
+  local txt = f:read("*a"); f:close()
+  g = sim.restore(json.decode(txt))
+else
+  g = sim.new()
+end
 
 local trace_f = nil
 if o.trace_out ~= "" then
@@ -156,6 +167,11 @@ end
 
 run_steps()
 if trace_f then trace_f:close() end
+-- --snap-out：跑完拍快照（整局状态，纯 JSON）→ 之后可用 --from-snap 从这个 tick 分叉，不必从头重跑
+if o.snap_out ~= "" then
+  local f = assert(io.open(o.snap_out, "w"))
+  f:write(json.encode_exact(g:snapshot())); f:close()   -- 全精度：canonical 的 4 位小数会把 x/y 改掉
+end
 if o.plan_out ~= "" then
   local f = assert(io.open(o.plan_out, "w"))
   f:write(json.encode(plan)); f:close()

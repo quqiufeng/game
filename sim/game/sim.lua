@@ -170,6 +170,67 @@ function M:state()
   }
 end
 
+-- ---------- 快照/恢复（借 Bevy/Flecs 的 snapshot：时间旅行、从任意 tick 分叉） ----------
+-- snapshot 是**纯数据**（能 json 往返）：整局状态（含冷却/按键/nid/胜负）都在里面，不含 events/log
+-- （event 时间线是探针数据，log 是输入记录——分叉要的不是它）。
+-- 判据（tests/snapshot.lua）：restore(snapshot at tick N) 再往后跑，必须与「从头跑到同一 tick」
+-- 逐 tick sim_hash 相同；且 restore 不改原 snapshot 表（深拷贝）。
+function M:snapshot()
+  local units = json.array()
+  for i, u in ipairs(self.units) do
+    units[i] = { id = u.id, x = u.x, y = u.y, lane = u.lane, side = u.side,
+                 kind = u.kind, hp = u.hp, max = u.max }
+  end
+  local keys = {}
+  for k, v in pairs(self.keys) do if v then keys[k] = true end end
+  return {
+    schema_version = 1,
+    tick = self.tick,
+    keys = keys,
+    player = { x = self.player.x, y = self.player.y, r = self.player.r, hp = self.player.hp },
+    units = units,
+    nid = self.nid,
+    resource = self.resource,
+    wave = self.wave,
+    over = self.over,
+    winner = self.winner,
+    selected = self.selected,
+    bases = { left = self.bases.left, right = self.bases.right },
+    ult_cd = self.ult_cd,
+    whirl_cd = self.whirl_cd,
+  }
+end
+
+function M.restore(snap)
+  assert(type(snap) == "table", "snapshot 必须是表（先 json.decode 或 sim.new():snapshot()）")
+  assert(tonumber(snap.tick), "snapshot 缺 tick：不是一份有效快照")
+  local units = {}
+  for i, u in ipairs(snap.units or {}) do
+    units[i] = { id = u.id, x = u.x, y = u.y, lane = u.lane, side = u.side,
+                 kind = u.kind, hp = u.hp, max = u.max }
+  end
+  local keys = {}
+  for k, v in pairs(snap.keys or {}) do if v then keys[k] = true end end
+  local pl, bs = snap.player or {}, snap.bases or {}
+  return setmetatable({
+    tick = snap.tick,
+    keys = keys,
+    player = { x = pl.x, y = pl.y, r = pl.r, hp = pl.hp },
+    units = units,
+    nid = snap.nid or 0,
+    resource = snap.resource or 0,
+    wave = snap.wave or 0,
+    over = snap.over and true or false,
+    winner = snap.winner == nil and NULL or snap.winner,
+    selected = snap.selected == nil and NULL or snap.selected,
+    bases = { left = bs.left, right = bs.right },
+    ult_cd = snap.ult_cd or 0,
+    whirl_cd = snap.whirl_cd or 0,
+    events = {},
+    log = {},
+  }, { __index = M })
+end
+
 function M:canonical() return json.encode(self:state()) end
 function M:hash() return sha.sha256(self:canonical()) end
 

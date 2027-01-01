@@ -57,6 +57,37 @@ function M.encode(v)
   return "null"
 end
 
+-- 全精度编码（快照/恢复用）：canonical 的 num() 会把数值钉到 4 位小数（哈希要幂等），
+-- 但**快照要能无损恢复**——x/y 是 double，4 位小数一恢复就把「斜着走 math.sqrt」那种值改掉了
+-- → restore 出来的局跟原局分道扬镳。所以快照走这条：数值用 %.17g，其余同 canonical。
+local function num_exact(v)
+  if v ~= v or v == math.huge or v == -math.huge then return "null" end
+  if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", v) end
+  return string.format("%.17g", v)
+end
+
+function M.encode_exact(v)
+  local t = type(v)
+  if v == NULL or v == nil then return "null" end
+  if t == "string" then return esc(v)
+  elseif t == "number" then return num_exact(v)
+  elseif t == "boolean" then return tostring(v)
+  elseif t == "table" then
+    if is_array(v) then
+      local p = {}
+      for i = 1, #v do p[i] = M.encode_exact(v[i]) end
+      return "[" .. table.concat(p, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+    table.sort(keys)
+    local p = {}
+    for _, k in ipairs(keys) do p[#p + 1] = esc(k) .. ":" .. M.encode_exact(v[k]) end
+    return "{" .. table.concat(p, ",") .. "}"
+  end
+  return "null"
+end
+
 -- 解码（读 run 产物用；不做 canonical，只管把 JSON 读成表）
 local function decode_error(s, pos, msg)
   error(string.format("json.decode: %s at %d: %s", msg, pos, s:sub(pos, pos + 20)), 0)
