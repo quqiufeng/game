@@ -21,13 +21,16 @@ local CELL = 40.0
 local OX = 120.0
 local CELL_I = 40
 local SPR_W, SPR_H = 32.0, 53.0
--- 走路素材缩放要按「角色可见高度」算（不是 cell 高度，cell 会带留白）：
---   old knight_walk16: cell 96x160, 角色 bbox 高 142 → scale=SPR_H/160 → 屏幕身高 47px
---   new knwalkgif16  : cell 154x232, 角色 bbox 高 167 → 要同样 47px → scale = 47/167
+-- 走路素材缩放按「角色可见高度」算（不是 cell 高度，cell 会带留白）。
+-- **尺度是量出来的，不是写死的**（2027-01-01）：每个素材组加载时从帧图的 alpha 包围盒现算
+--   bbox_h  = 全组帧的并集包围盒高（角色动作的最大伸展，cell 坐标）
+--   scale   = WALK_VIS_H / bbox_h            → 「最高的那帧」在屏幕上正好 WALK_VIS_H px
+--   feet_dy = 并集底边 y - cell 高/2          → 脚底相对 cell 中心的下落量
+-- 换素材（cell 从 96x160 变 154x232、角色大小变）**不用手改常量**。
+-- 量不到（Image API 缺失 / 帧全透明）→ 退回下面的兜底常量（和 ffi_native 的回退纪律一样）。
 local WALK_VIS_H = 96.0      -- 目标：角色在屏幕上的可见身高（px）——地图上的车轮/石头是按大角色画的，47px 太小
-local WALK_BBOX_H = 167.0    -- knwalkgif16 的角色 bbox 高（manifest/实测）
+local WALK_BBOX_H = 167.0    -- 兜底：knwalkgif16 的角色 bbox 高（量不到时用）
 local WALK_SCALE = WALK_VIS_H / WALK_BBOX_H
--- 脚底锚点：bbox 底边在 cell 里离中心 87px（232/2=116 → 203-116），乘 scale 后要从 sprite 中心往下落
 local WALK_FEET_DY = 87.0
 local UNIT_FEET_Y = -5.0     -- 脚底相对单位根节点的位置（血条在 -4，脚底就踩这儿）
 local FLASH_TICKS, SHAKE_TICKS, ZOOM_TICKS, FADE_TICKS = 6, 10, 14, 15
@@ -71,9 +74,9 @@ nslash = 0
 turn_tex = {}
 turn_frames = nil
 TURN_TICKS = 16
-TURN_BBOX_H = 142.0     -- knight_turn16 manifest：bbox 高 142（y 15..157，cell 96x160）
-TURN_FEET_DY = 77.0     -- 脚底在 cell 里离「cell 中心」多少像素（157 - 160/2）
-TURN_SCALE = 96.0 / TURN_BBOX_H
+TURN_BBOX_H = 142.0     -- 兜底（量不到时用）：knight_turn16 bbox 高
+TURN_FEET_DY = 77.0     -- 兜底：脚底相对 cell 中心
+TURN_SCALE = WALK_VIS_H / TURN_BBOX_H
 fx_tex = {}
 fx_frames = nil
 fx_loaded = 0
@@ -379,7 +382,7 @@ function _build_scene()
 		slash_spr.sprite_frames = atk_frames
 		slash_spr.centered = true
 		slash_spr.position = gs.Vector2(-999, -999)
-		local sscale = WALK_VIS_H / 142.0   -- 挥剑素材 cell 96x160、角色 bbox 高 142 → 和走路角色同高
+		local sscale = ATK_SCALE or (WALK_VIS_H / 142.0)   -- 量出来的（和走路角色同高 = WALK_VIS_H）
 		slash_spr.scale = gs.Vector2(sscale, sscale)
 		slash_spr.play("default")
 		slash_spr.pause()
@@ -1098,7 +1101,30 @@ function _ready()
 	local ps = gs.singleton("ProjectSettings")
 	-- 走路帧：优先新素材 godot/assets/knight_walk16/（16 帧 96x160，luajit tests/slice.lua 切的），
 	-- 拿不到就回退老的 4 帧 —— 缺素材不许崩（和 ffi_native 的回退纪律一样）。
-	local function load_frames(dir_fmt, n)
+	-- 「素材度量」之一：从已加载的帧图现算 bbox（不读 manifest：各素材的 manifest bbox
+	-- 有的在 cell 坐标、有的在源表坐标，单位不统一；图里的 alpha 包围盒才是唯一真值）。
+	--   img.get_used_rect() → {x,y,w,h}（Rect2i，alpha>0 的包围盒，cell 坐标）
+	--   img.get_size()      → {x,y}（Vector2i，cell 尺寸）
+	local function new_meas() return { y0 = math.huge, y1 = -math.huge, cell_h = 0, n = 0 } end
+	local function feed_meas(m, img)
+		if not m then return end
+		local ok, r = pcall(function() return img.get_used_rect() end)
+		if ok and type(r) == "table" and (r.w or 0) > 0 and (r.h or 0) > 0 then
+			local sz = img.get_size()
+			if type(sz) == "table" and (sz.y or 0) > 0 then m.cell_h = sz.y end
+			if r.y < m.y0 then m.y0 = r.y end
+			if r.y + r.h > m.y1 then m.y1 = r.y + r.h end
+			m.n = m.n + 1
+		end
+	end
+	-- 度量 → (scale, feet_dy)；量不到就用兜底常量
+	local function meas_scale(m, visible_h, fb_bbox_h, fb_feet_dy)
+		if not m or m.n == 0 or m.y1 <= m.y0 or m.cell_h <= 0 then
+			return visible_h / fb_bbox_h, fb_feet_dy
+		end
+		return visible_h / (m.y1 - m.y0), m.y1 - m.cell_h * 0.5
+	end
+	local function load_frames(dir_fmt, n, meas)
 		local got = 0
 		for i = 0, n - 1 do
 			local p = string.format(dir_fmt, i)
@@ -1110,25 +1136,30 @@ function _ready()
 				tex[#tex + 1] = t
 				sprites_loaded = sprites_loaded + 1
 				got = got + 1
+				feed_meas(meas, img)
 			end
 		end
 		return got
 	end
-	local ngot = load_frames("res://assets/knwalkgif16/knwalkgif_%d.png", 16)
+	local wmeas = new_meas()
+	local ngot = load_frames("res://assets/knwalkgif16/knwalkgif_%d.png", 16, wmeas)
 	if ngot == 0 then
-		ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16)
+		wmeas = new_meas()
+		ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16, wmeas)
 		if ngot > 0 then
 			walk_frames_src = "knight_walk16"
-			WALK_SCALE = WALK_VIS_H / 142.0   -- 老素材 cell 96x160，角色 bbox 高 142
 		end
 	end
 	if ngot == 0 then
-		ngot = load_frames("res://assets/knight_walk_%d.png", 4)
+		wmeas = new_meas()
+		ngot = load_frames("res://assets/knight_walk_%d.png", 4, wmeas)
 		walk_frames_src = "legacy4"
-		WALK_SCALE = WALK_VIS_H / 142.0
 	elseif walk_frames_src == "?" then
 		walk_frames_src = "knwalkgif16"
 	end
+	-- 尺度现在从图里量（cell 是什么、角色多大都不影响）：最高的那帧 = WALK_VIS_H px
+	WALK_SCALE, WALK_FEET_DY = meas_scale(wmeas, WALK_VIS_H, WALK_BBOX_H, WALK_FEET_DY)
+	WALK_BBOX_H = (WALK_SCALE > 0) and (WALK_VIS_H / WALK_SCALE) or WALK_BBOX_H
 	frames_res = _make_frames()
 
 	-- 战场地图（nano 出的俯视战场 1152x864）：读不到就整段跳过 → 退回纯色棋盘格
@@ -1142,7 +1173,7 @@ function _ready()
 	end
 
 	-- 挥剑帧（16 帧 96x160）：拿不到就整段跳过（atk_frames 为 nil，只画圆点）
-	local function load_group(fmt, n, into)
+	local function load_group(fmt, n, into, meas)
 		local got = 0
 		for i = 0, n - 1 do
 			local img = gs.new("Image")
@@ -1152,18 +1183,24 @@ function _ready()
 				t.set_image(img)
 				into[#into + 1] = t
 				got = got + 1
+				feed_meas(meas, img)
 			end
 		end
 		return got
 	end
-	turn_loaded = load_group("res://assets/knight_turn16/kntturn_%d.png", 16, turn_tex)
+	local tmeas = new_meas()
+	turn_loaded = load_group("res://assets/knight_turn16/kntturn_%d.png", 16, turn_tex, tmeas)
 	if turn_loaded == 16 then
 		turn_frames = _make_frames_of(turn_tex, false)
 	end
-	atk_loaded = load_group("res://assets/knight_attack16/knight_atk_%d.png", 16, atk_tex)
+	TURN_SCALE, TURN_FEET_DY = meas_scale(tmeas, WALK_VIS_H, TURN_BBOX_H, TURN_FEET_DY)
+	TURN_BBOX_H = (TURN_SCALE > 0) and (WALK_VIS_H / TURN_SCALE) or TURN_BBOX_H
+	local ameas = new_meas()
+	atk_loaded = load_group("res://assets/knight_attack16/knight_atk_%d.png", 16, atk_tex, ameas)
 	if atk_loaded > 0 then
 		atk_frames = _make_frames_of(atk_tex, false)
 	end
+	ATK_SCALE, ATK_FEET_DY = meas_scale(ameas, WALK_VIS_H, 142.0, 0.0)
 	-- 大招爆炸特效帧（16 帧 128x128）；缺素材就 nil → 不建节点、回退粒子 burst
 	fx_loaded = load_group("res://assets/fx_ult16/fxult_%d.png", 16, fx_tex)
 	if fx_loaded == 16 then
@@ -1183,5 +1220,8 @@ function _ready()
 	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s map=%s",
 		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src),
 		map_tex ~= nil and "battlemap" or "off"))
+	-- 素材度量（从图里量的，不写死）：换素材对不对一眼看得出来
+	print(string.format("[godot] metrics walk: bbox_h=%.1f scale=%.5f feet_dy=%.1f | turn: bbox_h=%.1f scale=%.5f feet_dy=%.1f | atk: scale=%.5f",
+		WALK_BBOX_H, WALK_SCALE, WALK_FEET_DY, TURN_BBOX_H, TURN_SCALE, TURN_FEET_DY, ATK_SCALE or 0))
 	print("[boot] total=" .. tostring(math.floor((os.clock()-_b0)*1000)) .. "ms")
 end

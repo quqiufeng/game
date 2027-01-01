@@ -1955,3 +1955,42 @@ selftest 红 → **17**（api：判别器自己坏了，门禁不可信）；gat
 **坑**：`os.clock()` 只算**本进程** CPU 时间 → 给子进程计时恒为 0（第一版 `ms` 字段全是 0，
 是假数字，已删）；`json.encode` 把 nil 字段整个丢掉（`failed_stage` 只在失败时出现，读的人要
 按 «有则读» 而不是 «必有»）。
+
+### 12.27 素材尺度不再写死：从帧图的 alpha 包围盒现算（2027-01-01）
+
+**问题**：`godot/main.lua` 里角色缩放/脚底锚点是一组**写死的数字**：
+`WALK_BBOX_H=167`（knwalkgif16 的角色高）、`WALK_FEET_DY=87`、`TURN_BBOX_H=142`、`TURN_FEET_DY=77`、
+挥剑的 `WALK_VIS_H/142.0`。换一套素材（cell 96×160 → 154×232 → 240×400、角色高 167 → 143）
+就得回来手改这些常量，改漏一个角色就虚胖或飘起来 —— **素材链是自动的，接进投影层却被写死卡住**，
+这正是「换素材 = 只换文件、不动渲染代码」目标的最后一块硬骨头。
+
+**为什么不读 manifest**：`godot/assets/*/manifest.json` 的 `frames[].bbox` **单位不统一** ——
+`knwalkgif16` 是 cell 坐标（y 37..203，cell 154×232），`knight_walk16` 是**源表坐标**
+（y 73..1005，源表 4096²），`knight_attack16` 也是源表坐标（y 18..1020）。
+按 manifest 算会三种素材三套口径。**图里的 alpha 包围盒才是唯一真值**。
+
+**做法**（`godot/main.lua`，纯投影层，不改 sim）：
+- `new_meas() / feed_meas(m, img)`：每加载一帧，`img.get_used_rect()`（Rect2i，alpha>0 的包围盒，
+  cell 坐标）+ `img.get_size()`（cell 尺寸）→ 累计**并集** `y0=min(y)`、`y1=max(y+h)`、`cell_h`。
+- `meas_scale(m, visible_h, fb_bbox_h, fb_feet_dy)`：
+  `scale = WALK_VIS_H / (y1-y0)`（最高的那帧 = 96px）、`feet_dy = y1 - cell_h/2`
+  （脚底相对 cell 中心的下落量，替换原先手填的 87 / 77）。
+- 走路加载（knwalkgif16 → knight_walk16 → legacy4 三级回退）、转身、挥剑三条路径各带一个 meas，
+  量完就 `WALK_SCALE, WALK_FEET_DY = meas_scale(...)`；**量不到（pcall 失败/帧全透明）→ 退回原来的兜底常量**。
+- 挥剑 `slash_spr.scale` 改用量出来的 `ATK_SCALE`（以前是 `WALK_VIS_H/142.0`）。
+- 启动多打一行 `[godot] metrics …`（walk/turn bbox_h、scale、feet_dy），换素材对不对一眼可见：
+  `metrics walk: bbox_h=170.0 scale=0.56471 feet_dy=89.0 | turn: bbox_h=145.0 scale=0.66207 feet_dy=79.0 | atk: scale=1.05495`
+
+**实测数字（阈值/实测值，注意与手填的差）**：
+| 组 | 手填 | alpha 并集量出来 |
+|---|---|---|
+| knwalkgif16 | 167 / 87 | **170 / 89** |
+| knight_turn16 | 142 / 77 | **145 / 79** |
+| knight_attack16 | 142（借用） | **91**（挥剑那 16 帧角色只有 88~91px 高 → scale 1.055） |
+
+量出来的比手填略大（170 vs 167）是因为 alpha 包围盒含抗锯齿边缘像素 —— 那是「图上真实存在的像素」。
+
+**判据**：`luajit tests/all.lua` 全绿（lint / lint --selftest / portable / snapshot / selftest / gate 六条 ok）；
+`gate --name demo2` → `ok=true`、`ssim=0.9944 phash_hd=1 roi_hud=1.0000 roi_board=0.9937`
+（比例微调 170 vs 167 → 画面差 1 个 phash 位，仍在容差内，不用 --bless）；
+看图：`out/slashchk/a.png` 挥剑帧的角色与邻居走路角色同高、脚底同线（atk scale 1.055 生效）。
