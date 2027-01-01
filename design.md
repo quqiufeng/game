@@ -404,7 +404,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
 | **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
-| **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 第一片 `--agent-gate`，见 §12.1；其余子命令仍在 iso_game 里） |
+| **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 `--agent-gate` + `--agent-op sim/diff/play/shot`，见 §12.1；`movie/caps` 仍在 iso_game 里） |
 
 **不做的**：把玩法规则挪进引擎（GDScript 不写规则这条是对的，别为了省一层就破坏）；
 用引擎物理/导航当玩法真值（破坏确定性）；导出打包（是另一个问题，别混进来）。
@@ -427,6 +427,22 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   cpp_compiler_launcher=ccache progress=no`。**改完 C 必须重编**（编的是 bin/ 下那个 162MB 的二进制）。
 - 说明：headless 下渲染器是 dummy，本来就没有可截的画面 —— 这一片的目标是「不崩、不吞错」，
   要真出帧仍然得用有显示的驱动；下一步若要 headless 真出帧得走 offscreen Vulkan（尚未做）。
+
+**F8 第二片（2027-01-01）：`--agent-op <sim|diff|play|shot>` —— 一个进程里跑完 L0+投影**
+- 复用 `--agent-script` / `--agent-out`，新增 `--agent-a` / `--agent-b`（diff 的两张图）。
+- 三个 `luajit` 脚本不用再起第二个进程，全靠 `LuaBridge::run_agent_lua(path, args)`（造 `arg` 表
+  → `luaL_loadfile` → `lua_pcall`，和 `run_agent_gate` 同一套路）：
+
+| op | 引擎做什么 | 判据（实测） |
+|---|---|---|
+| `sim` | 把 `sim/run.lua` 塞进内嵌 VM（`--script S --json --replay --out DIR`） | rc=0，stdout 末行是 state JSON（`sim_hash=2521e9…`），并打 `REPLAY OK` |
+| `diff` | 走 `run_agent_pixdiff`：设 `A`/`B` 环境变量 + 造一个 `self = {quit=os.exit}` 壳 → 载项目 `godot/tests/pixdiff.lua` → 调 `_initialize()`（比原来 `--headless --script res://tests/pixdiff.lua` 少一次进程启动） | rc=0 + `PIXDIFF {"changed_frac":0,…,ssim":1,…}` |
+| `shot` / `play` | 先在 VM 里跑 `sim/run.lua` 写 `trace.jsonl`/`plan.json` 到 outdir，再 `set_environment(TRACE/PLAN/OUT)` + `fixed_fps=60` → **接着走正常启动**（项目 main.lua 读到 env 就投影、抓图、自己退出） | `xvfb-run -a godot --rendering-driver vulkan --path godot --agent-op shot --agent-script "wait:40" --agent-out DIR` → rc=0，DIR 里 `a.png`（**std 42.7** 真画面）、`trace.jsonl`、`plan.json`；日志 `[godot] shot … tick=60 640x360` |
+- **坑**：`shot` 必须给真显示（`xvfb-run` + vulkan）；`--headless` 是 dummy 渲染器，rc=0 但**不写 png**
+  （`ls DIR` 只有 trace/plan）——这和「headless 没像素」是同一件事。
+- **坑**：`diff` 的 `A`/`B` 用相对路径会 `PIXDIFF_ERR 打开失败`：引擎 cwd 在 `--path godot/` 下，
+  传绝对路径。
+- 回归：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`；`tests/caps.lua` → pass=25 fail=0 na=2。
 
 **F8 落地片（2027-01-01）：`--agent-gate` —— 引擎自己的三元组入口（不再依赖 lite 的 iso_game 工具）**
 - 分工：**接口归引擎，层判据归项目**。引擎负责「一条命令 → 一行 JSON + 固定退出码」这条契约，
