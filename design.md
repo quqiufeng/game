@@ -403,7 +403,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F4** | **失败归因**：失败时直接报「哪一层的哪个不变量」+ 退出码（沿用 §5 的 10–18 字典） | 归因现在在 `tests/gate.lua`，是外部脚本；引擎自带才能在引擎内部定位 | 坏输入夹具全红且分层正确（✅ 2027-01-01 两片：Lua 错误 → `AGENT_FAIL` 行 + exit 16；`gs.agent_fail` 归因通道 + 字典在引擎侧，见 §12.1） |
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}`（✅ 2027-01-01 第一片：`--agent-op about` 引擎自述 agent 面；27 项设备探针仍跑项目 `caps.lua`（`--agent-op caps`） |
-| **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
+| **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值（✅ 2027-01-01：diff 已进引擎 `--agent-op diff`（进程内跑 pixdiff.lua，少一次启动）；`--bless` **有意留在项目**——golden 的命名/目录/「画面为什么变了」是项目约定与交付纪律，见 §8.3，挪进引擎反而没了把关 |
 | **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 `--agent-gate` + `--agent-op sim|diff|play|shot|movie|thumbs|caps`，全部进引擎，见 §12.1） |
 
 **不做的**：把玩法规则挪进引擎（GDScript 不写规则这条是对的，别为了省一层就破坏）；
