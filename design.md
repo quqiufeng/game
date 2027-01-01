@@ -1844,3 +1844,31 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 → 改前 **rc=134 核心转储**，改后 **rc=2（干净退出）+ 一行可归因 WARNING**；
 有 DISPLAY 走同一路径一样 rc=2。增量编 13.3s。
 回归：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`；`tests/lint.lua` → `LINT PASS`。
+
+### 12.24 补齐「跨架构/跨构建的 sim_hash」：可移植性判据 `tests/portable.lua` + lint 的 libm 规则（2027-01-01）
+
+0 A.D./Photon Quantum 走定点；我们走 **double**。走 double 不是「碰运气」，得能说出**为什么它稳**：
+
+- **稳的部分**：`sim/game/sim.lua` 只用 `+ - * /` 和 `math.sqrt`（全文件扫过，`math.` 只出现在
+  `math.huge`（比较上界，不参与算术）和 `math.sqrt`（IEEE 754 **正确舍入**：同一输入在任何
+  平台/编译器/libm 版本都同一个结果）。
+- **会漂的部分**：`sin/cos/tan/exp/log/pow/atan…`（libm 只保证 1 ulp 以内，跨版本/架构会差）；
+  真值层**一个都没用**——这条从此由 lint 的 `libm` 规则守住（fail 级，判别器自证第 4 个坏样本）。
+- **余量**：canonical `json.encode` 把数值钉到 4 位小数（`num()`），实测 1e-16 级 ulp 漂移
+  encode 出来**一模一样** —— 这层钉位把 ulp 级差异吃掉，但**不是保证**（是余量，不是证明）。
+
+**判据**（`luajit tests/portable.lua` → `PORTABLE OK sim_hash=2a67594b8f20`，exit 0）：
+| 断言 | 结果 |
+|---|---|
+| A 同一脚本 JIT 与解释器 `-joff` 的 `sim_hash` | 相同（`2a67594b8f20…`） |
+| A 同上 `-O0`（关掉优化） | 相同 |
+| B 真值层不含 libm 富函数 | 0 命中 |
+| C 1e-16 级漂移不改 encode 输出 | 成立 |
+
+**坑（又是判别器自己的坑）**：lint 第一版把 libm 规则写成 `math%.sin|math%.cos|…` ——
+**Lua 模式没有「或」，`|` 是字面量** → 一条都不中（selftest 的 4 号坏样本当场抓到）。
+改成「先 `math%.([%a_][%w_]*)` 抓名字，再查 `names` 表」。**教训同 §12.21**：
+判别器写完先跑自证，别信「看着像」。
+
+**回归**：`lint` PASS（fails=0 warns=0）、`lint --selftest` 4/4 全抓 + 干净不误报、
+`portable` PORTABLE OK、`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（没动玩法/哈希）。

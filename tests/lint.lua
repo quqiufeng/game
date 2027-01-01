@@ -1,7 +1,7 @@
 -- tests/lint.lua —— 确定性静态审查（借 Craft 的 schema 校验 + Artificer 的 scripted verification）
 -- 用法：
 --   luajit tests/lint.lua [--json] [--dir DIR]     扫 sim 真值层（默认 sim/game/*.lua）
---   luajit tests/lint.lua --selftest              判别器自证：埋 3 个坏样本，必须全被抓到
+--   luajit tests/lint.lua --selftest              判别器自证：埋 4 个坏样本，必须全被抓到
 -- 判据（agent 读这个）：一行 JSON {"ok":bool,"fails":N,"warns":M,"findings":[…]}
 -- 退出码：0 干净 / 1 有 fail（warn 不挡）
 --
@@ -17,6 +17,15 @@ local RULES = {
   { id = "time", level = "fail",
     pat = "os%.time", pat2 = "os%.clock", pat3 = "os%.date",
     why = "真值层禁用 os.time/os.clock/os.date：时间不是输入，读它 = 每次跑不一样" },
+  -- **Lua 模式没有「或」**（`|` 是字面量）——多个函数名只能写成「先抓名字再查表」（第一版写成 a|b|c 一条都不中）
+  { id = "libm", level = "fail",
+    pat = "math%.([%a_][%w_]*)",
+    names = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true, atan2 = true,
+              sinh = true, cosh = true, tanh = true, exp = true, log = true, log10 = true, pow = true,
+              ldexp = true, frexp = true, modf = true },
+    why = "真值层禁用 libm 富函数（sin/cos/exp/log/pow…）：跨平台/跨 libm 版本差 1 ulp → sim_hash 分叉；"
+       .. "IEEE 正确舍入的 + - * / 与 sqrt 是安全的",
+  },
   { id = "pairs-order", level = "warn",
     pat = "in%s+pairs%s*%(",     -- 注意别写成 pairs%(* —— 那会把 ipairs( 也匹配进来（第一版就这么错了）
     why = "pairs 的遍历序在 Lua 里不保证（哈希部分随插入序变）；要影响结果就得先排序或用 ipairs",
@@ -43,8 +52,14 @@ local function scan_file(path, basename, n)
       local allow = line:match("%-%-%s*lint:allow%s+([%w_,%-%s]+)") or ""
       local code = line:gsub("%-%-.*$", "")          -- 去掉行尾注释（注释里提到 random 不算）
       for _, r in ipairs(RULES) do
-        local hit = code:find(r.pat)
-        hit = hit or (r.pat2 and code:find(r.pat2)) or (r.pat3 and code:find(r.pat3))
+        local hit
+        if r.names then
+          local nm = code:match(r.pat)
+          hit = nm and r.names[nm] or nil
+        else
+          hit = code:find(r.pat)
+          hit = hit or (r.pat2 and code:find(r.pat2)) or (r.pat3 and code:find(r.pat3))
+        end
         local allowed = allow:find(r.id, 1, true) ~= nil
         if hit and not allowed and not (r.skip_file and r.skip_file[basename]) then
           -- 只认「真的调用/写出」：排除注释行与字符串里的说明
@@ -88,6 +103,7 @@ local function selftest()
     { name = "bad_random.lua", body = "local g = {}\nfunction g:step() return math.random(1,6) end\nreturn g\n", want = "random" },
     { name = "bad_time.lua",   body = "local g = {}\nfunction g:step() g.t = os.time() end\nreturn g\n",        want = "time" },
     { name = "bad_pairs.lua",  body = "local g = {}\nfunction g:step() for k in pairs(g) do end end\nreturn g\n", want = "pairs-order" },
+    { name = "bad_libm.lua",   body = "local g = {}\nfunction g:step() return math.sin(1) end\nreturn g\n",        want = "libm" },
   }
   for _, b in ipairs(bad) do
     local f = assert(io.open(tmp .. "/" .. b.name, "w")); f:write(b.body); f:close()
