@@ -1875,6 +1875,20 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 | A 同上 `-O0`（关掉优化） | 相同 |
 | B 真值层不含 libm 富函数 | 0 命中 |
 | C 1e-16 级漂移不改 encode 输出 | 成立 |
+| **D 真跨架构：aarch64 vs x86_64 sim_hash** | **相同（`2a67594b8f20…`，第 5 条断言）** |
+
+**D 怎么做的（2027-01-01，这一条把「跨架构未验证」从缺口里划掉）**：
+```
+cd ~/iso_gen && cp -r /opt/LuaJIT luajit-arm64 && cd luajit-arm64
+make clean                                  # 关键：/opt/LuaJIT 里可能有 x86 的 .o，不清会 "file in wrong format"
+make HOST_CC=gcc CC=aarch64-linux-gnu-gcc TARGET_SYS=Linux TARGET_FLAGS="-march=armv8-a" \
+     TARGET_LDFLAGS="-static" BUILDMODE=static -j6
+qemu-aarch64-static ~/iso_gen/luajit-arm64/src/luajit ~/Desktop/game/sim/run.lua --script "<demo2>" --json
+```
+实测：ARM 版是 **LuaJIT 2.1.1780076327**（宿主是 2.1.1796874287 —— **跨架构 + 跨版本**），
+`sim_hash = 2a67594b8f20a89a10f3e4207345293f08ad0b1a884bca89b2037cb1106be9a9`，与 x86_64 **逐位相同**。
+`tests/portable.lua` 的 D 断言自动找 `qemu-aarch64-static` + `~/iso_gen/luajit-arm64/src/luajit`
+（`ISO_LUAJIT_ARM64` 可覆盖），找不到就记 na（不红）。
 
 **坑（又是判别器自己的坑）**：lint 第一版把 libm 规则写成 `math%.sin|math%.cos|…` ——
 **Lua 模式没有「或」，`|` 是字面量** → 一条都不中（selftest 的 4 号坏样本当场抓到）。
@@ -1882,7 +1896,11 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 判别器写完先跑自证，别信「看着像」。
 
 **回归**：`lint` PASS（fails=0 warns=0）、`lint --selftest` 4/4 全抓 + 干净不误报、
-`portable` PORTABLE OK、`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（没动玩法/哈希）。
+`portable` PORTABLE OK（A/B/C/D 四条）、`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（没动玩法/哈希）。
+
+**补记（2027-01-01 同日晚）：这一条现在有真跨架构证据了** —— 见上面 D 断言：
+aarch64（qemu + 交叉编的 ARM LuaJIT，版本都不同）跑同一个 demo2 脚本，`sim_hash` 与 x86_64 逐位相同。
+「走 double 稳不稳」从「论证」变成了「**同一条断言 + 实测**」。
 
 ### 12.25 补齐「agent 契约」的最后一处漏：未知 `--agent-op` 不再静默成功（2027-01-01）
 

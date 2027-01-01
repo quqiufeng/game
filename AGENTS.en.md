@@ -69,7 +69,8 @@ luajit tests/gate.lua --script S --name demo2                             # 8-la
 luajit tests/selftest.lua        # the gate's own self-test: 7 bad fixtures must fail in the expected layer
 luajit tests/lint.lua [--selftest]   # determinism lint of the truth layer (random/time/libm/pairs)
 luajit tests/snapshot.lua        # snapshot/restore: per-tick sim_hash equality after restore
-luajit tests/portable.lua        # sim_hash portability: JIT vs -joff vs -O0, no libm drift sources
+luajit tests/portable.lua        # sim_hash portability: JIT vs -joff vs -O0, no libm drift sources,
+                                 #   and real cross-arch (aarch64 under qemu vs x86_64) when available
 luajit tests/play.lua S out/dir  # project a run to state.json + shots
 luajit tests/movie.lua S out/dir # per-frame movie + thumbs.png grid
 luajit tests/caps.lua [--json]   # 27 engine capability probes (needs a real DISPLAY)
@@ -86,6 +87,8 @@ Script vocabulary: `right:N` / `wait:N` / `goto:X,Y` / `pick` / `ult` / `whirl` 
 - truth layer (`sim/game/`) must not use `math.random*`, `os.time|clock|date`, or libm-rich
   functions (`sin/cos/exp/log/pow/…` — they differ by 1 ulp across platforms).
   `+ - * /` and `math.sqrt` are IEEE correctly-rounded and safe.
+  Verified for real: the same script gives a byte-identical `sim_hash` on x86_64 and on aarch64
+  (cross-compiled LuaJIT under `qemu-aarch64-static`), and across JIT / interpreter / `-O0`.
 - `pairs()` iteration order is not guaranteed → sort, or use `ipairs`.
 - Per-line exemption: `-- lint:allow <rule>` (with a reason in the comment).
 - Any optimization must keep `sim_hash` and the picture byte-identical: `gate --name demo2` →

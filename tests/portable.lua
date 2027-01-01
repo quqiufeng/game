@@ -6,6 +6,8 @@
 --   B) 真值层（sim/game/*.lua）不含「libm 富函数」（sin/cos/tan/exp/log/pow/atan…）——
 --      那些是**跨平台 1 ulp 漂移**的唯一来源（IEEE 的 + - * / sqrt 是正确舍入的，安全）
 --   C) 展示 json 的 4 位小数钉位能吃掉多小的 ulp 差（说明我们有多大的余量，不是保证）
+--   D) **真跨架构**：aarch64 的 LuaJIT（交叉编出来）跑同一脚本，sim_hash 与 x86_64 完全相同。
+--      本机没有 qemu-aarch64-static 或 ARM 版 luajit 时这一条记 na（不红），有就一定要过。
 package.path = (arg[0]:gsub("[^/]*$", "")) .. "../sim/game/?.lua;" .. package.path
 local ROOT = (arg[0]:match("^(.*)tests/portable%.lua$") or ""):gsub("/$", "")
 if ROOT == "" then ROOT = "." end
@@ -67,6 +69,26 @@ do
   local nudged = json.encode({ x = 3.3333333333333335 + 1e-16 })
   check(base == nudged, "C 4 位小数钉位能吃掉 1e-16 级 ulp 漂移（encode 输出相同）",
     "C 1e-16 级漂移改动了 encode 输出：4 位小数没兜住")
+end
+
+-- D) 真跨架构：x86_64 vs aarch64（qemu-aarch64-static + 交叉编的 ARM LuaJIT）
+do
+  local ARM_LJ = os.getenv("ISO_LUAJIT_ARM64") or (os.getenv("HOME") .. "/iso_gen/luajit-arm64/src/luajit")
+  local function exists(path)
+    local f = io.open(path, "rb"); if f then f:close(); return true end; return false
+  end
+  local qemu = nil
+  for _, q in ipairs({ "qemu-aarch64-static", "qemu-aarch64" }) do
+    if os.execute("command -v " .. q .. " >/dev/null 2>&1") == 0 then qemu = q; break end
+  end
+  if qemu and exists(ARM_LJ) then
+    local h_arm = hash_of(string.format("timeout 600 %s %s %s/sim/run.lua --script %q --json",
+      qemu, ARM_LJ, ROOT, SCRIPT))
+    check(h_arm ~= nil and h_arm == h_jit, "D aarch64 与 x86_64 sim_hash 相同（真跨架构）",
+      "D aarch64 sim_hash 与 x86_64 不同: " .. tostring(h_arm) .. " vs " .. tostring(h_jit))
+  else
+    notes[#notes + 1] = "  na   D 无 qemu-aarch64-static 或 ARM 版 luajit（跳过跨架构断言）"
+  end
 end
 
 local ok = (#fails == 0)
