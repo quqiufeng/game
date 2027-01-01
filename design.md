@@ -1933,3 +1933,25 @@ aarch64（qemu + 交叉编的 ARM LuaJIT，版本都不同）跑同一个 demo2 
 | 英文契约 | ✅ `AGENTS.en.md`（退出码字典 / `--agent-op` 全表 / 命令 / 确定性规则） |
 | offscreen Vulkan（真 headless 出帧） | ⬜ 未做（要写不建窗口的 DisplayServer，量大；auto-xvfb 已覆盖「无 DISPLAY 也能出帧」的实际需求） |
 | 3D 能力面 / 导出打包 | ⬜ 未做（3D 刻意不做：2D 真值层要确定；导出打包是另一个问题，本机也没装 export templates） |
+
+### 12.26 补齐「一条命令跑完回归」：`tests/all.lua`（2027-01-01）
+
+**洞**：§8 的规矩是「一条命令 → 一行 JSON + 固定退出码」，但回归散在 5 个脚本里
+（`lint` / `lint --selftest` / `portable` / `snapshot` / `selftest` / `gate`），无人值守时
+得记着按顺序敲哪几条 —— 少敲一条就是「假绿」。
+
+**做法**：`luajit tests/all.lua [--fast] [--script S] [--name demo2]`，串起 6 个 stage，
+每条只汇总成一行 JSON：`{ok, failed_stage, exit_code, mode, stages[], summary}`。
+**退出码沿用 §8.2 字典，不自创**：lint/portable/snapshot 红 → **11**（replay：确定性破了）；
+selftest 红 → **17**（api：判别器自己坏了，门禁不可信）；gate 红 → gate 自己的 exit_code。
+
+**判据（实测）**：
+| 命令 | 结果 |
+|---|---|
+| `luajit tests/all.lua`（full，无 DISPLAY 也行） | `{"exit_code":0,"mode":"full","ok":true,"summary":"lint:ok lint_selftest:ok portable:ok snapshot:ok selftest:ok gate:ok"}` |
+| `luajit tests/all.lua --fast`（毫秒级四条，不起引擎） | 同上四条 ok，`exit_code:0` |
+| 坏输入（临时挪走 `tests/snapshot.lua`）| **`{"exit_code":11,"failed_stage":"snapshot","ok":false,"summary":"lint:ok lint_selftest:ok portable:ok snapshot:FAIL(rc=1)"}`** —— 子进程 rc 是 1，对外报的是字典里的 11（判据归项目、字典归引擎） |
+
+**坑**：`os.clock()` 只算**本进程** CPU 时间 → 给子进程计时恒为 0（第一版 `ms` 字段全是 0，
+是假数字，已删）；`json.encode` 把 nil 字段整个丢掉（`failed_stage` 只在失败时出现，读的人要
+按 «有则读» 而不是 «必有»）。

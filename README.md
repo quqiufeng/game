@@ -24,6 +24,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `luajit sim/run.lua --script "right:30;pick;ult;wait:60" --json --replay` | **玩法真值（Lua Sim）**（毫秒级）：确定性哈希 / 回放自检 |
 | `luajit tests/play.lua "<script>" out/play` | **引擎渲染层**（分叉 Godot 4.8 + 内嵌 LuaJIT `godot/main.lua`）：吃 Lua Sim 的 trace/plan 投影落 state/PNG |
 | `luajit tests/gate.lua --script "<script>" [--layers …] [--name G] [--strict] [--bless]` | **八层门禁**：一行 JSON 三元组 `ok/failed_gate/exit_code/run_id/state/shots/summary/note/log_tail`，退出码见 §5 映射（sim 10 / replay 11 / align 12 / state 13 / frame 14 / motion 15 / log 16 / api 17 / visual 18） |
+| `luajit tests/all.lua [--fast]` | **回归总入口**：一条命令跑 lint + lint --selftest + portable + snapshot（+ selftest、gate）→ 一行 JSON `{ok,failed_stage,exit_code,stages,summary}`，退出码沿用 §8.2 字典 |
 | `luajit tests/selftest.lua` | **判别器自证**：6 个坏输入夹具必须全红（吞错/冻结/坐标漂/贴图缺/帧不足/哈希不等） |
 | `luajit tests/movie.lua "<script>" out/movie 12` | **M6**：`--write-movie` 逐帧 + 缩略图网格 `thumbs.png` |
 | `luajit tests/caps.lua [--json] [--only 名字]` | **引擎能力探针**（27 项真跑，要有 DISPLAY）：shader/2D 光照遮挡/Camera2D/音频总线/物理/寻路/GUI/i18n/网络…；`pass=25 fail=0 na=2`（na=本机缺设备：TTS 无 speech-dispatcher、无 MIDI） |

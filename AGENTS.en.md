@@ -67,6 +67,7 @@ luajit sim/run.lua --script S --text [--text-every 60]                    # worl
 luajit sim/run.lua --script S --snap-out P    /  --script S --from-snap P # snapshot / branch
 luajit tests/gate.lua --script S --name demo2                             # 8-layer gate (the main gate)
 luajit tests/selftest.lua        # the gate's own self-test: 7 bad fixtures must fail in the expected layer
+luajit tests/all.lua [--fast]     # ONE command: lint + lint --selftest + portable + snapshot (+selftest, gate)
 luajit tests/lint.lua [--selftest]   # determinism lint of the truth layer (random/time/libm/pairs)
 luajit tests/snapshot.lua        # snapshot/restore: per-tick sim_hash equality after restore
 luajit tests/portable.lua        # sim_hash portability: JIT vs -joff vs -O0, no libm drift sources,
