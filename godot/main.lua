@@ -21,6 +21,12 @@ local CELL = 40.0
 local OX = 120.0
 local CELL_I = 40
 local SPR_W, SPR_H = 32.0, 53.0
+-- 走路素材缩放要按「角色可见高度」算（不是 cell 高度，cell 会带留白）：
+--   old knight_walk16: cell 96x160, 角色 bbox 高 142 → scale=SPR_H/160 → 屏幕身高 47px
+--   new knwalkgif16  : cell 154x232, 角色 bbox 高 167 → 要同样 47px → scale = 47/167
+local WALK_VIS_H = 47.0      -- 目标：角色在屏幕上的可见身高（px）
+local WALK_BBOX_H = 167.0    -- knwalkgif16 的角色 bbox 高（manifest/实测）
+local WALK_SCALE = WALK_VIS_H / WALK_BBOX_H
 local FLASH_TICKS, SHAKE_TICKS, ZOOM_TICKS, FADE_TICKS = 6, 10, 14, 15
 local TAU = math.pi * 2
 local FLASH_SHADER = "shader_type canvas_item;\nuniform float flash : hint_range(0.0, 1.0) = 0.0;\nvoid fragment() {\n\tvec4 c = texture(TEXTURE, UV);\n\tc.rgb = mix(c.rgb, vec3(1.0, 0.96, 0.86), flash);\n\tCOLOR = c * COLOR;\n}\n"
@@ -357,7 +363,7 @@ function _build_scene()
 		slash_spr.sprite_frames = atk_frames
 		slash_spr.centered = true
 		slash_spr.position = gs.Vector2(-999, -999)
-		slash_spr.scale = gs.Vector2(SPR_W / 96.0, SPR_H / 160.0)
+		slash_spr.scale = gs.Vector2(SPR_H / 160.0, SPR_H / 160.0)   -- 挥剑素材仍是老的 96x160 cell，缩放别跟着走路素材变
 		slash_spr.play("default")
 		slash_spr.pause()
 		slash_spr.visible = false
@@ -488,7 +494,7 @@ function _get_unit_node(id)
 	spr.sprite_frames = frames_res
 	spr.centered = true
 	spr.position = gs.Vector2(0, -29.5)
-	spr.scale = gs.Vector2(SPR_W / 96.0, SPR_H / 160.0)
+	spr.scale = gs.Vector2(WALK_SCALE, WALK_SCALE)
 	local mat = gs.new("ShaderMaterial")
 	mat.shader = flash_shader
 	mat.set_shader_parameter("flash", 0.0)
@@ -1009,12 +1015,20 @@ function _ready()
 		end
 		return got
 	end
-	local ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16)
+	local ngot = load_frames("res://assets/knwalkgif16/knwalkgif_%d.png", 16)
+	if ngot == 0 then
+		ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16)
+		if ngot > 0 then
+			walk_frames_src = "knight_walk16"
+			WALK_SCALE = SPR_H / 160.0   -- 老素材 cell 96x160（角色 bbox 142 → 47px）
+		end
+	end
 	if ngot == 0 then
 		ngot = load_frames("res://assets/knight_walk_%d.png", 4)
 		walk_frames_src = "legacy4"
-	else
-		walk_frames_src = "knight_walk16"
+		WALK_SCALE = SPR_H / 160.0
+	elseif walk_frames_src == "?" then
+		walk_frames_src = "knwalkgif16"
 	end
 	frames_res = _make_frames()
 

@@ -290,6 +290,38 @@ sh(string.format("ffmpeg -v error -y -framerate %d -i %q -vf \"split[a][b];[a]pa
 -- 为什么不用 chromakey：灰底（--bg gray，默认）时角色银甲和底色只差一点点，
 -- chromakey 的 similarity 会把**角色本身**也扣掉（实测 480P 那版透明 gif 只剩几点碎渣）。
 -- 改用和 sprites 同一套软键：alpha = clamp((|rgb-key|_1 - 60)/110, 0, 1)，任何底色都稳。
+-- 抠底用**漫水填充**（不是全局软键）：从图像四边出发，把「与键色足够近 && 和边界连通」的像素判成背景。
+-- 为什么必须这样：软键按色差给 alpha，银甲（灰白）和灰底只差一点 → 盔甲本体被扣成半透明（实测头盔 47% 像素
+-- alpha<128，在深色底上看得见背景透出来）。漫水填充只看「连不连通」：盔甲被描边包住、不与边界连通 → 全不透明。
+local KEYHELP = [[
+def key_alpha(rgb, key, tol=42.0):
+    d = np.abs(rgb - key).sum(axis=2)
+    near = d < tol
+    h, w = near.shape
+    seed = np.zeros((h, w), bool)
+    seed[0, :] = seed[-1, :] = True
+    seed[:, 0] = seed[:, -1] = True
+    seed &= near
+    try:
+        from scipy.ndimage import binary_propagation
+        bg = binary_propagation(seed, mask=near)
+    except Exception:
+        bg = seed.copy()
+        while True:
+            nb = bg.copy()
+            nb[1:, :] |= bg[:-1, :]
+            nb[:-1, :] |= bg[1:, :]
+            nb[:, 1:] |= bg[:, :-1]
+            nb[:, :-1] |= bg[:, 1:]
+            nb &= near
+            if (nb == bg).all():
+                break
+            bg = nb
+    a = np.where(bg, 0.0, 1.0)
+    edge = (~bg) & (d < tol * 1.6)
+    a = np.where(edge, np.clip((d - tol) / (tol * 0.6), 0, 1), a)
+    return (a * 255).astype(np.uint8)
+]]
 local key_py = [==[
 import sys, glob, numpy as np
 from PIL import Image
@@ -300,11 +332,11 @@ corners = np.array([a0[0, 0], a0[0, w - 1], a0[h - 1, 0], a0[h - 1, w - 1]])
 key = np.median(corners, axis=0)
 keyhex = "%02X%02X%02X" % tuple(key.round().astype(int))
 print("KEY=" + keyhex)
+__KEYHELP__
 ims = []
 for f in fs:
     a = np.asarray(Image.open(f).convert("RGB")).astype(np.float32)
-    d = np.abs(a - key).sum(axis=2)
-    al = np.clip((d - 60) / (170 - 60), 0, 1)
+    al = key_alpha(a, key) / 255.0
     rgba = np.dstack([a.astype(np.uint8), (al * 255).astype(np.uint8)])
     im = Image.fromarray(rgba, "RGBA")
     im.putalpha(im.getchannel("A").point(lambda v: 255 if v > 110 else 0))
@@ -314,7 +346,7 @@ ims[0].save(sys.argv[2], save_all=True, append_images=ims[1:], duration=int(1000
 print("ALPHAGIF %d" % len(ims))
 ]==]
 local alphagif_py = o.out .. "/_alphagif.py"
-do local f = io.open(alphagif_py, "wb"); f:write(key_py); f:close() end
+do local f = io.open(alphagif_py, "wb"); f:write((key_py:gsub("__KEYHELP__", function() return KEYHELP end))); f:close() end
 local alpha_gif = o.out .. "/" .. o.name .. "_turn360_alpha.gif"
 local aout = sh(string.format("%s %q %q %q %d", py, alphagif_py, frames_dir, alpha_gif, o.fps))
 keyhex = aout:match("KEY=(%x%x%x%x%x%x)")
@@ -330,6 +362,7 @@ if not o.no_sprites then
 import sys, os, glob, json, subprocess
 import numpy as np
 from PIL import Image
+__KEYHELP__
 mp4, out, nfr, cellopt, fps, mode = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]), sys.argv[6]
 tmp = os.path.join(out, "_full")
 os.makedirs(tmp, exist_ok=True)
@@ -343,9 +376,7 @@ key = np.median(corners, axis=0)
 frames = []
 for f in fs:
     a = np.asarray(Image.open(f).convert("RGB")).astype(np.float32)
-    d = np.abs(a - key).sum(axis=2)
-    al = np.clip((d - 60) / (170 - 60), 0, 1)
-    frames.append(np.dstack([a.astype(np.uint8), (al * 255).astype(np.uint8)]))
+    frames.append(np.dstack([a.astype(np.uint8), key_alpha(a, key)]))
 gray = [np.asarray(Image.fromarray(fr[:, :, :3]).convert("L").resize((64, 64))).astype(float) for fr in frames]
 diffs = [float(np.abs(gray[i + 1] - gray[i]).mean()) for i in range(len(gray) - 1)]
 thr = max(float(np.percentile(diffs, 60)) * 0.5, 0.5) if diffs else 0.5
@@ -387,7 +418,7 @@ print("PICK " + json.dumps({"n": len(picks), "segment": list(seg), "cell": "%dx%
       "bbox": [bw, bh], "key": "%02X%02X%02X" % tuple(key.round().astype(int)), "dir": pdir}))
 ]==]
   local pick_py_path = o.out .. "/_pick.py"
-  do local f = io.open(pick_py_path, "wb"); f:write(pick_py); f:close() end
+  do local f = io.open(pick_py_path, "wb"); f:write((pick_py:gsub("__KEYHELP__", function() return KEYHELP end))); f:close() end
   local pout = sh(string.format("%s %q %q %q %d %q %d %s", py, pick_py_path, mp4, o.out,
     o.sprite_frames, o.cell or "", o.fps, mo.loop and "loop" or "turn"))
   local pline = pout:match("PICK ([^\n]+)")
