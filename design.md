@@ -655,6 +655,25 @@ shader 的 `flash`、血条 `bg/fg.position` 与 `fg.size`、相机 `offset/zoom
 - 所以「改引擎」这条路是通的：**改一个 C++ 文件 → 12s 出二进制 → 用 `ISO_GODOT` 跑门禁验收**。
   （F2/F4 已于 2027-01-01 落地，见 §12.1 各「落地片」小节。）
 
+**第七刀（2027-01-01）：`FastJsonParser` 数字快路径（Clinger exact path）→ trace_parse 再砍 30ms**
+
+- 上一条留的话：「剩 90ms = read 4ms + json_parse 81ms（640k 数字 + 80k 表），要再压得动 strtod」。
+  拆开量（纯数字数组 2MB / 502251 个数）：**parse 33ms**，即数字解析占 json 时间的一大半。
+- 改法（`modules/luajit/lua_bridge.cpp` `FastJsonParser::parse_number_fast`）：整数/定点小数、
+  尾数 ≤ 2^53、小数位 ≤ 22 → `(double)mant / P10[frac]` 就是**正确舍入**的结果（Clinger exact path），
+  不用 strtod（它每次都过 locale + 长串扫描）。**只吃它确定的那部分**：带指数 `e`、尾数超 2^53、
+  或没扫到数字 → `return false` 原路回 strtod，语义不变。
+- 正确性判据（两条，都是硬数据）：
+  1. 独立 C 夹具拿 trace 里**全部 502251 个数字 token**逐个与 `strtod` 比 `memcmp` →
+     **handled 100.0% / mismatch 0**（逐位相同，不是「差不多」）；
+  2. 引擎内 `gs.json_parse` 解析同一批数字 → FNV 对 `%.17g` 结果与纯 luajit 参照值 **都是 `351764bc`**。
+- 数字（三次）：`trace_parse 90 → 60 / 64 / 64ms`；2MB 纯数字数组 parse **33 → 12ms**（2.75x）；
+  `frame_avg` 不变（553–578us，都在 ±5% 噪声里）。
+- 门禁：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`；
+  `tests/selftest.lua` → PASS；增量编 12s。
+- 坑：`P10[23]` 放在类内要写 `static constexpr`（写 `static const` 报
+  `'constexpr' needed for in-class initialization`）。
+
 **第六刀（2027-01-01）：trace_parse 240ms 里 151ms 是那行 `line:match("^%s*(.-)%s*$")`**
 
 - 定位（先拆成本，别猜）：写了个探针（引擎里 `--script`）把 boot 的三步分开量 ——
