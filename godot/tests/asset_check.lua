@@ -82,7 +82,7 @@ function _initialize()
 				opacity[i] = cnt / total
 				foot[i] = low
 				if opacity[i] < opaque_min then opaque_min = opacity[i] end
-				if opacity[i] < 0.01 then
+				if opacity[i] < 0.01 and not (man.kind == "fx") then
 					fail(string.format("第 %d 帧是空白（不透明占比 %.4f）", i - 1, opacity[i]))
 				end
 			end
@@ -114,7 +114,9 @@ function _initialize()
 	end
 	local motion = motion_n > 0 and (motion_sum / motion_n) or 0.0
 
-	-- 5) 脚底对齐
+	-- kind=fx（爆炸/烟花这类特效素材）：没有「脚」，也不需要每帧都不透明（尾帧会散光）
+	local is_fx = (man.kind == "fx")
+	-- 5) 脚底对齐（特效豁免）
 	local lo, hi = 1e9, -1
 	for i = 1, n do
 		if foot[i] and foot[i] >= 0 then
@@ -122,7 +124,7 @@ function _initialize()
 			if foot[i] > hi then hi = foot[i] end
 		end
 	end
-	if hi - lo > 1 then
+	if (not is_fx) and hi - lo > 1 then
 		fail(string.format("脚底没对齐：最低不透明行在 %d..%d（极差 %d > 1）", lo, hi, hi - lo))
 	end
 

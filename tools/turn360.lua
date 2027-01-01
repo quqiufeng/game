@@ -51,7 +51,8 @@ end
 -- ---------- 参数 ----------
 local o = { out = nil, name = nil, style = "", bg = "gray", duration = 8, aspect = "1:1",
   gif_width = 400, fps = 12, dry = false, model = "seedance-1-0-pro-fast", vres = "480p",
-  sprite_frames = 24, cell = nil, install = nil, no_sprites = false, motion = "turn360" }
+  sprite_frames = 24, cell = nil, install = nil, no_sprites = false, motion = "turn360",
+  kind = "sprite" }
 local argv = { ... }
 local i = 1
 while i <= #argv do
@@ -84,9 +85,15 @@ while i <= #argv do
   elseif a:sub(1, 1) == "-" then fail("usage", "未知参数 " .. a, 2)
   else o.src = a; i = i + 1 end
 end
-if not o.src then fail("usage", "需要一个正面图路径（luajit tools/turn360.lua <img> --name X）", 2) end
-o.src = abspath(o.src)
-if not io.open(o.src, "rb") then fail("usage", "读不到图: " .. o.src, 2) end
+local IS_FX = o.motion:sub(1, 3) == "fx_"
+if IS_FX then o.kind = "fx" end
+if not IS_FX then
+  if not o.src then fail("usage", "需要一个正面图路径（luajit tools/turn360.lua <img> --name X）", 2) end
+  o.src = abspath(o.src)
+  if not io.open(o.src, "rb") then fail("usage", "读不到图: " .. o.src, 2) end
+else
+  o.src = ""
+end
 if not o.name then
   o.name = o.src:match("([^/]+)%.[%w]+$") or "turn"
 end
@@ -116,6 +123,18 @@ local MOTIONS = {
     "The character in the reference image faces the right side of the frame and performs one sword swing:"
     .. " winding up, slashing forward in a wide arc, then returning to its standing guard pose."
     .. " One single attack, no walking, the feet stay in the same spot." },
+  fx_explosion = { loop = false, fx = true, bg = "black", text =
+    "A bright orange and yellow explosion bursts at the center of the frame:"
+    .. " a sudden flash, then an expanding fireball with flying sparks, embers and a plume of dark smoke,"
+    .. " peaking quickly and fading away to the empty background."
+    .. " On a pure solid black background: the effect is the only light in the frame."
+    .. " No characters, no text, no UI, centered effect." },
+  fx_fireworks = { loop = false, fx = true, bg = "black", text =
+    "A colorful firework bursts at the center of the frame:"
+    .. " a single rocket streak then a big round starburst of bright sparks in red, gold, cyan and purple,"
+    .. " trailing embers falling and fading away to the empty background."
+    .. " On a pure solid black background: the effect is the only light in the frame."
+    .. " No characters, no text, no UI, centered effect." },
   idle = { loop = true, text =
     "The character in the reference image stands in place facing the right side of the frame and idles:"
     .. " a subtle breathing loop, chest and shoulders rising and falling slightly, a small sway,"
@@ -143,6 +162,11 @@ import sys, os
 from PIL import Image
 import numpy as np
 src, out, bgopt = sys.argv[1], sys.argv[2], sys.argv[3]
+if src == "FX":
+    bg = (0, 0, 0) if bgopt in ("black", "auto") else ((255, 255, 255) if bgopt == "white" else ((0, 255, 0) if bgopt == "green" else (210, 210, 215)))
+    Image.new("RGB", (1024, 1024), bg).save(out)
+    print("PREP %d,%d,%d 1024x1024" % bg)
+    sys.exit(0)
 im = Image.open(src).convert("RGBA")
 # 没有 alpha（照片/不透明图）→ rembg 抠一次
 al = np.asarray(im)[:, :, 3]
@@ -195,7 +219,8 @@ do
   local f = io.open(prep_py_path, "wb"); f:write(prep_py); f:close()
 end
 sq = sq or (o.out .. "/sq.png")
-local out1 = sh(string.format("%s %q %q %q %q", py, prep_py_path, o.src, sq, o.bg))
+if IS_FX and o.bg == "gray" then o.bg = mo.bg or "black" end
+local out1 = sh(string.format("%s %q %q %q %q", py, prep_py_path, IS_FX and "FX" or o.src, sq, o.bg))
 local prep_ok = out1:find("PREP") and io.open(sq, "rb")
 if not prep_ok then fail("prep", out1:sub(-300), 3) end
 io.write(out1:match("PREP[^\n]*") or ""); io.write("\n")
@@ -227,9 +252,16 @@ end
 -- ---------- 3) video（图生视频：--image 才锁得住形象） ----------
 local style_words = ({ cartoon = " 2D cartoon illustration style, flat colors, thick dark outline, crisp pixels,",
   photo = " Photorealistic, natural lighting, realistic textures," })[o.style] or ""
-local prompt = mo.text
-  .. " Static camera, no zoom, same character size and position, the background stays flat and even,"
-  .. style_words .. " keep the exact same character design, proportions, colors and style as the reference image."
+local prompt
+if IS_FX then
+  prompt = mo.text
+    .. " Static camera, no zoom, the effect stays centered, the background stays flat and even,"
+    .. style_words .. " clean 2D game VFX sprite sheet look."
+else
+  prompt = mo.text
+    .. " Static camera, no zoom, same character size and position, the background stays flat and even,"
+    .. style_words .. " keep the exact same character design, proportions, colors and style as the reference image."
+end
 local okm, api = pcall(require, "apimart")
 if not okm then fail("video", "require apimart 失败: " .. tostring(api), 3) end
 local r, err = api.video_generate({
@@ -370,8 +402,8 @@ print("PICK " + json.dumps({"n": len(picks), "segment": list(seg), "cell": "%dx%
     local rows = math.ceil(pinfo.n / cols)
     local sdir = o.out .. "/asset_" .. o.name
     local cmd = string.format(
-      "luajit tools/vid2sprite.lua %q --out %q --name %q --frames %d --cell %s --cols %d --rows %d --seg-thresh 0.0",
-      pinfo.dir, sdir, o.name, pinfo.n, cell, cols, rows)
+      "luajit tools/vid2sprite.lua %q --out %q --name %q --frames %d --cell %s --cols %d --rows %d --seg-thresh 0.0 --kind %s",
+      pinfo.dir, sdir, o.name, pinfo.n, cell, cols, rows, o.kind)
     if o.install then
       cmd = cmd .. string.format(" --install %q", abspath(o.install))
     end
@@ -390,6 +422,6 @@ end
 print("TURN360 " .. json.encode({
   ok = (not sprites) or sprites.ok == true, name = o.name, src = o.src, sq = sq, url = url,
   mp4 = mp4, gif = gif, alpha_gif = alpha_gif, key = keyhex, credits = credits, out = o.out,
-  model = o.model, vres = o.vres, motion = o.motion,
+  model = o.model, vres = o.vres, motion = o.motion, kind = o.kind,
   sprites = sprites,
 }))

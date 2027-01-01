@@ -31,7 +31,7 @@ end
 
 -- ---------- 参数 ----------
 local o = { frames = 16, cell = "96x96", cols = 4, rows = 4,
-  min_diff = 0.6, seg_thresh = 1.0, pad = 8 }
+  min_diff = 0.6, seg_thresh = 1.0, pad = 8, kind = "sprite" }
 local argv = { ... }
 local i = 1
 while i <= #argv do
@@ -104,9 +104,28 @@ if not r then
   fail("native", why, 3)
 end
 
+-- ---------- 2.5) kind=fx：把 kind 写进 manifest（asset_check 据此豁免脚底对齐/逐帧不透明） ----------
+-- C 内核写的 manifest 是单行 JSON：在开头 `{` 后插一个字段即可（别重写成 js，字段顺序无关）。
+if o.kind == "fx" then
+  local mpath = o.out .. "/manifest.json"
+  local mf = io.open(mpath, "rb")
+  if mf then
+    local body = mf:read("*a") or ""
+    mf:close()
+    if not body:find('"kind"', 1, true) then
+      local wf = io.open(mpath, "wb")
+      if wf then
+        local patched = body:gsub("^{", '{"kind":"fx",', 1)
+        wf:write(patched)
+        wf:close()
+      end
+    end
+  end
+end
+
 -- ---------- 3) meta.json（溯源：来源 / 段落 / 挑帧 / 抠幕参数） ----------
 local meta = {
-  name = o.name, created_at = os.time(), source = fs, do_key = r.keyed,
+  name = o.name, kind = o.kind, created_at = os.time(), source = fs, do_key = r.keyed,
   fps_frames = r.nframes, segment = { r.seg_a, r.seg_b }, picks = r.picks,
   min_adj_diff = r.min_adj_diff, cell = o.cell,
   key = r.keyed and "alpha=clip((40-(G-max(R,B)))/40,0,1); G=min(G,max(R,B)+20)" or "none",

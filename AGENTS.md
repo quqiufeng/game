@@ -319,6 +319,15 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 → `tools/vid2sprite.lua` 抽帧抠幕 → `install`；**360° 大尺寸版**见 design.md §12.15.18
 （8s 视频、`fps=12` 抽 97 帧、按帧差剖面取转动段等距挑 24 帧、cell 240x400，`knight_turn360/knt360_%d.png`）。
 
+**特效素材（爆炸/烟花，2027-01-01 落地）**：同一条件链多两个 motion 模板 ——
+`luajit tools/turn360.lua --motion fx_explosion|fx_fireworks --name fxult --out out/fx_ult --duration 4 --frames 16 --cell 128x128`
+→ `install --dest godot/assets/fx_ult16`。要点：① fx 走**黑底**（`mo.bg="black"`；黑底上软键退化成「亮度即 alpha」，
+发光特效才抠得干净），prep 给 `FX` 占位纯色图、不上参考图；② 素材门禁要豁免两条角色判据（脚底对齐 / 每帧不透明≥1%，
+爆炸尾帧会散光）→ manifest 里写 `"kind":"fx"`（`vid2sprite --kind fx`），`asset_check.lua` 见 kind=fx 跳过这两条；
+③ 投影层 `godot/main.lua` 的 `boom_spr` 只认 trace `ev` 里的 **"ult"**（whirl 只有挥剑），帧 = `st_tick - start`，
+探针 `nboom`/`fxframes`（不参与哈希）；缺素材整段跳过、回退粒子 burst。
+已知瑕疵：视频模型会在火球下画一条「地面反光」横带，抠不干净（在深色棋盘上能看到一条矩形亮带）。
+
 ### 9.1 第二条线：骨骼 cutout（关键帧 → 任意动作，探针已跑通 16 tick 挥剑）
 
 **为什么**：帧动画每换一个动作就要 Nano 出 16 帧（34–58s + 人眼看图）；骨骼这条**一次拆件、动作变数据**。

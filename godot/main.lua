@@ -51,6 +51,15 @@ evs_at = {}          -- tick → { "ult" / "whirl" / ... } 来自 trace 的 ev[]
 slash_start = -1
 slash_frame = -1
 nslash = 0
+-- 大招特效素材（res://assets/fx_ult16/，16 帧 128x128，kind=fx）：同样只由 trace 的 ev 驱动，
+-- 纯表现量、不改 sim_hash；素材缺失就整段跳过（回退到粒子 burst）。
+fx_tex = {}
+fx_frames = nil
+fx_loaded = 0
+boom_spr = nil
+boom_start = -1
+boom_frame = -1
+nboom = 0
 swing_tick_seen = {}
 outdir = "."
 done = false
@@ -337,6 +346,19 @@ function _build_scene()
 		self.add_child(slash_spr)
 	end
 
+	if fx_frames ~= nil then
+		boom_spr = gs.new("AnimatedSprite2D")
+		boom_spr.name = "UltBoom"
+		boom_spr.sprite_frames = fx_frames
+		boom_spr.centered = true
+		boom_spr.position = gs.Vector2(-999, -999)
+		boom_spr.scale = gs.Vector2(1.0, 1.0)
+		boom_spr.play("default")
+		boom_spr.pause()
+		boom_spr.visible = false
+		self.add_child(boom_spr)
+	end
+
 	player_light = gs.new("PointLight2D")
 	player_light.name = "PlayerLight"
 	player_light.texture = _make_glow_tex()
@@ -612,6 +634,40 @@ function sync_view()
 
 		-- 挥剑（纯表现量）：玩家在本 tick 之前 SWING_TICKS 内放过 ult/whirl 就播对应那帧。
 		-- 事件来自 trace 的 ev（§12.10，按 ev.t 归位，不是按行号）；素材/事件缺就整段不动。
+		if boom_spr ~= nil then
+			-- 大招爆炸：只认 ev 里的 "ult"（whirl 只有挥剑）。帧推进 = st_tick - start，纯 tick 函数。
+			local st_tick2 = math.floor(tonumber(st.tick) or tick)
+			local bstart = -1
+			for back = 0, 15 do
+				local tt = st_tick2 - back
+				local l = evs_at[tt]
+				if l then
+					for i = 1, #l do
+						if l[i] == "ult" then
+							bstart = tt
+							break
+						end
+					end
+				end
+				if bstart >= 0 then break end
+			end
+			if bstart >= 0 then
+				if boom_start ~= bstart then
+					boom_start = bstart
+					nboom = nboom + 1
+				end
+				local bf = math.min(15, st_tick2 - bstart)
+				boom_spr.position = ppos
+				if not boom_spr.visible then boom_spr.visible = true end
+				if boom_frame ~= bf then
+					boom_spr.frame = bf
+					boom_frame = bf
+				end
+			else
+				if boom_start >= 0 then boom_start = -1; boom_frame = -1 end
+				if boom_spr.visible then boom_spr.visible = false end
+			end
+		end
 		if slash_spr ~= nil then
 			local SWING = 16
 			local st_tick = math.floor(tonumber(st.tick) or tick)
@@ -800,6 +856,8 @@ function _render_diag()
 		nfade = nfades,
 		nslash = nslash,
 		atkframes = atk_loaded,
+		nboom = nboom,
+		fxframes = fx_loaded,
 		nunits = #_units_of(st),
 		draws = draw_count,
 	}
@@ -959,6 +1017,11 @@ function _ready()
 	atk_loaded = load_group("res://assets/knight_attack16/knight_atk_%d.png", 16, atk_tex)
 	if atk_loaded > 0 then
 		atk_frames = _make_frames_of(atk_tex, false)
+	end
+	-- 大招爆炸特效帧（16 帧 128x128）；缺素材就 nil → 不建节点、回退粒子 burst
+	fx_loaded = load_group("res://assets/fx_ult16/fxult_%d.png", 16, fx_tex)
+	if fx_loaded == 16 then
+		fx_frames = _make_frames_of(fx_tex, false)
 	end
 	_build_scene()
 	gs.connect(gs.singleton("RenderingServer"), "frame_post_draw", _on_post_draw)
