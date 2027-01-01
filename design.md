@@ -1872,3 +1872,26 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 
 **回归**：`lint` PASS（fails=0 warns=0）、`lint --selftest` 4/4 全抓 + 干净不误报、
 `portable` PORTABLE OK、`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（没动玩法/哈希）。
+
+### 12.25 补齐「agent 契约」的最后一处漏：未知 `--agent-op` 不再静默成功（2027-01-01）
+
+**洞**：`godot --headless --path godot --agent-op nosuchop` 以前**静默走正常启动** →
+`rc=0` + 一行 `ERROR: TRACE 未设置`。agent 读 `rc=0` 会当成成功（「假绿」正是 §8.3 第 5 条点名的坑）。
+
+**改法**（`main/main.cpp` 的 F8 块开头，19 行补丁 `patches/0005-unknown-op-guard.patch`）：
+`--agent-op` 非空且不在 `gate|sim|diff|shot|play|movie|thumbs|caps|about` 里 →
+打 `AGENT_FAIL {"gate":"api","exit_code":17,"note":"unknown --agent-op '<x>' (known: …)"}` 并 `_exit(17)`
+（与其它 agent 失败路径同一个 api=17 形状，agent 不用学第二种错误格式）。
+
+**判据**：`--agent-op nosuchop` → **rc=17** + 那一行 AGENT_FAIL（改前 rc=0）；`--agent-op about` 仍秒回
+`AGENT_ABOUT {…}`；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`。增量编 13.2s。
+
+**这一批补齐的账**（本机主表 4 个洞已关 3 个 + 顺手 2 个 bug）：
+| 洞 | 状态 |
+|---|---|
+| 无显示时 shot/movie 出不了帧 | ✅ §12.22 引擎自己 re-exec `xvfb-run` |
+| `--write-movie` 目录不存在 signal 11 | ✅ §12.23 空 Ref 检查 |
+| 跨架构 sim_hash 说不清为什么稳 | ✅ §12.24 portable 判据 + lint libm 规则（double 只用 IEEE 正确舍入运算） |
+| agent 契约的假绿（未知 op rc=0） | ✅ §12.25 即本条 |
+| offscreen Vulkan（真 headless 出帧） | ⬜ 未做（要写不建窗口的 DisplayServer，量大） |
+| 3D 能力面 / 导出打包 / 英文文档 | ⬜ 未做（刻意不做 / 未排） |
