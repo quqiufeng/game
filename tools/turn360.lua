@@ -6,13 +6,17 @@
 --        [--style cartoon|photo] [--bg gray|auto|dark|green|r,g,b] [--duration 8]
 --        [--aspect 1:1] [--gif-width 400] [--fps 12] [--dry]
 --        [--from-mp4 <已有 mp4>]   # 跳过 prep/upload/video，只重出 gif（改 gif 参数/复现，不花钱）
+--        [--frames 24] [--cell 280x356] [--install godot/assets/<名>360] [--no-sprites]
 --
 -- 链路（五步，一条命令）：
 --   1 prep    贴到纯色方图（人物居中占 70%；有 alpha 直接用，没有就 rembg 抠；--bg gray 默认，auto=自动挑离角色最远的底色）
 --   2 upload  传到 catbox 拿公网 URL（apimart 的 video --image 只认 http/https，base64 会 400）
 --   3 video   apimart /videos/generations（seedance-2.0-fast，图生视频：--image 才锁得住形象）
 --   4 gif     ffmpeg 抽帧成 gif；再探键色做 chromakey 出**透明底** gif（视频本身没有 alpha）
---   5 打印   一行 JSON：TURN360 {"ok":true,"name":…,"gif":…,"mp4":…,"credits":…}
+--   5 sprites 转身视频 → 24 帧精灵表：探键色抠底 → 帧差剖面取转动段等距挑 N 帧
+--             → union bbox 定 cell → tools/vid2sprite.lua（切帧 + 素材门禁）→ 可选 install 入库
+--             （--no-sprites 关；--from-mp4 时也照跑，全本地零成本）
+--   6 打印   一行 JSON：TURN360 {"ok":true,"name":…,"gif":…,"mp4":…,"sprites":{…},"credits":…}
 --
 -- 退出码：0 成功 / 1 视频/上传失败 / 2 用法或读不到图。
 -- 成本：seedance-2.0-fast 按秒计费（4s=3.424 credits≈¥2.29，8s=6.848≈¥4.57）。
@@ -40,7 +44,8 @@ end
 
 -- ---------- 参数 ----------
 local o = { out = nil, name = nil, style = "", bg = "gray", duration = 8, aspect = "1:1",
-  gif_width = 400, fps = 12, dry = false, model = "seedance-2.0-fast" }
+  gif_width = 400, fps = 12, dry = false, model = "seedance-2.0-fast",
+  sprite_frames = 24, cell = nil, install = nil, no_sprites = false }
 local argv = { ... }
 local i = 1
 while i <= #argv do
@@ -63,6 +68,10 @@ while i <= #argv do
   elseif a == "--fps" then o.fps = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--model" then o.model = argv[i + 1]; i = i + 2
   elseif a == "--from-mp4" then o.from_mp4 = argv[i + 1]; i = i + 2
+  elseif a == "--frames" then o.sprite_frames = tonumber(argv[i + 1]); i = i + 2
+  elseif a == "--cell" then o.cell = argv[i + 1]; i = i + 2
+  elseif a == "--install" then o.install = argv[i + 1]; i = i + 2
+  elseif a == "--no-sprites" then o.no_sprites = true; i = i + 1
   elseif a == "--dry" then o.dry = true; i = i + 1
   elseif a:sub(1, 1) == "-" then fail("usage", "未知参数 " .. a, 2)
   else o.src = a; i = i + 1 end
@@ -245,7 +254,93 @@ print("ALPHAGIF", len(ims))
   sh(string.format("%s %q %q %q %d", py, mk_py_path, alpha_dir, alpha_gif, o.fps))
 end
 
+-- ---------- 5) sprites：转身视频 → N 帧精灵表（vid2sprite + 素材门禁 + 可选入库） ----------
+-- 为什么要在 turn360 里做：视频模型出的是**带纯色底的不透明 mp4**，直接喂 vid2sprite 会因为
+-- 「不是绿幕」而不抠像（keyed=false，画面带底）。所以这里先按探到的键色抠成 RGBA 帧，
+-- 再挑帧（帧差剖面取转动段等距 N 帧 —— 连续 97 帧太密，素材门禁的 motion>=0.5 会红）、
+-- 用 union bbox 定 cell，最后调 tools/vid2sprite.lua 一把出帧+门禁+入库。
+local sprites
+if not o.no_sprites then
+  local pick_py = [==[
+import sys, os, glob, json, subprocess
+import numpy as np
+from PIL import Image
+mp4, out, nfr, cellopt, fps = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+tmp = os.path.join(out, "_full")
+os.makedirs(tmp, exist_ok=True)
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-vf", "fps=%d" % fps,
+                os.path.join(tmp, "f%03d.png")], check=True)
+fs = sorted(glob.glob(os.path.join(tmp, "f*.png")))
+a0 = np.asarray(Image.open(fs[0]).convert("RGB")).astype(np.float32)
+h, w, _ = a0.shape
+corners = np.array([a0[0, 0], a0[0, w - 1], a0[h - 1, 0], a0[h - 1, w - 1]])
+key = np.median(corners, axis=0)
+frames = []
+for f in fs:
+    a = np.asarray(Image.open(f).convert("RGB")).astype(np.float32)
+    d = np.abs(a - key).sum(axis=2)
+    al = np.clip((d - 60) / (170 - 60), 0, 1)
+    frames.append(np.dstack([a.astype(np.uint8), (al * 255).astype(np.uint8)]))
+gray = [np.asarray(Image.fromarray(fr[:, :, :3]).convert("L").resize((64, 64))).astype(float) for fr in frames]
+diffs = [float(np.abs(gray[i + 1] - gray[i]).mean()) for i in range(len(gray) - 1)]
+thr = max(float(np.percentile(diffs, 60)) * 0.5, 0.5) if diffs else 0.5
+act = [i for i, x in enumerate(diffs) if x >= thr]
+seg = (act[0], act[-1] + 1) if act else (0, len(frames) - 1)
+picks = sorted(set(round(seg[0] + i * (seg[1] - seg[0]) / max(1, nfr - 1)) for i in range(nfr)))
+ys, xs = [], []
+for k in picks:
+    m = frames[k][:, :, 3] > 128
+    if m.any():
+        yy, xx = np.where(m)
+        ys += [int(yy.min()), int(yy.max())]; xs += [int(xx.min()), int(xx.max())]
+bx0, by0, bx1, by1 = min(xs), min(ys), max(xs), max(ys)
+bw, bh = bx1 - bx0 + 1, by1 - by0 + 1
+if cellopt:
+    cw, ch = [int(v) for v in cellopt.lower().split("x")]
+else:
+    cw = max(32, int(round(bw * 0.5 / 2)) * 2); ch = max(32, int(round(bh * 0.5 / 2)) * 2)
+pdir = os.path.join(out, "pick")
+os.makedirs(pdir, exist_ok=True)
+for i, k in enumerate(picks):
+    Image.fromarray(frames[k]).save(os.path.join(pdir, "p%03d.png" % i))
+print("PICK " + json.dumps({"n": len(picks), "segment": list(seg), "cell": "%dx%d" % (cw, ch),
+      "bbox": [bw, bh], "key": "%02X%02X%02X" % tuple(key.round().astype(int)), "dir": pdir}))
+]==]
+  local pick_py_path = o.out .. "/_pick.py"
+  do local f = io.open(pick_py_path, "wb"); f:write(pick_py); f:close() end
+  local pout = sh(string.format("%s %q %q %q %d %q %d", py, pick_py_path, mp4, o.out,
+    o.sprite_frames, o.cell or "", o.fps))
+  local pline = pout:match("PICK ([^\n]+)")
+  if not pline then
+    sprites = { ok = false, step = "pick", error = pout:sub(-300) }
+  else
+    local pinfo = json.decode(pline)
+    local cell = pinfo.cell
+    local cw = tonumber(cell:match("^(%d+)")) or 280
+    local ch = tonumber(cell:match("x(%d+)$")) or 356
+    local cols = math.ceil(math.sqrt(pinfo.n * ch / cw))
+    local rows = math.ceil(pinfo.n / cols)
+    local sdir = o.out .. "/asset_" .. o.name
+    local cmd = string.format(
+      "luajit tools/vid2sprite.lua %q --out %q --name %q --frames %d --cell %s --cols %d --rows %d --seg-thresh 0.0",
+      pinfo.dir, sdir, o.name, pinfo.n, cell, cols, rows)
+    if o.install then
+      cmd = cmd .. string.format(" --install %q", abspath(o.install))
+    end
+    local vout = sh(cmd)
+    local vline = vout:match("VID2SPRITE ([^\n]+)")
+    if not vline then
+      sprites = { ok = false, step = "vid2sprite", error = vout:sub(-300) }
+    else
+      local v = json.decode(vline)
+      v.key = pinfo.key; v.segment = pinfo.segment; v.bbox = pinfo.bbox; v.cmd = cmd
+      sprites = v
+    end
+  end
+end
+
 print("TURN360 " .. json.encode({
-  ok = true, name = o.name, src = o.src, sq = sq, url = url,
+  ok = (not sprites) or sprites.ok == true, name = o.name, src = o.src, sq = sq, url = url,
   mp4 = mp4, gif = gif, alpha_gif = alpha_gif, key = keyhex, credits = credits, out = o.out,
+  sprites = sprites,
 }))

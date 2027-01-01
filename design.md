@@ -1460,5 +1460,24 @@ luajit tools/turn360.lua out/asset_kntest/xxx.png --name knight --style cartoon
 视频模型会轻微改色（送进去的 magenta 是 (255,0,255)，回来是 EC61C6），必须探首帧实际颜色。
 `--from-mp4 <已有 mp4>` = 跳过 prep/upload/video、只重出 gif（credits=0），调 gif 参数/复现不花钱。
 
-**边界**：这是**展示用** 2D 视频/gif，不是真 3D mesh（要 mesh 走 TripoSR 那条，未验）。
-要能被游戏当素材用还得再走 §12.15.18 的 vid2sprite 抽帧 + 素材门禁。
+**第 5 步：sprites —— 视频 → 24 帧精灵表（vid2sprite + 素材门禁 + 入库，一条命令打通）**
+```bash
+luajit tools/turn360.lua <正面图> --name kn360 --install godot/assets/knight_turn360
+# 只重算素材不花钱：--from-mp4 <已有 mp4>（credits=0）；关掉：--no-sprites；定制：--frames 24 --cell 280x356
+```
+做什么（都在 turn360 内，`--frames/--cell/--install` 参数控制）：
+1. 全尺寸 `fps=12` 抽帧 → 探首帧四角中位色当键色 → 逐帧软键成 RGBA
+   （**为什么 turn360 要自己抠**：视频模型出的是带**纯色底的不透明 mp4**，直接喂 vid2sprite 时
+   `corners_are_green()` 判 `keyed=false` → 画面带底）
+2. **帧差剖面取「转动段」再等距挑 N 帧**（97 帧全用太密，门禁 `motion>=0.5` 会红；实测 24 帧刚好）
+3. 对挑中的帧取 **union bbox** → `cell = bbox * 0.5`（向下取偶；`--cell` 可覆盖）→ `cols/rows` 按 cell 长宽比算
+4. 调 `tools/vid2sprite.lua <pick> --frames N --cell WxH --cols --rows --seg-thresh 0.0 [--install dest]`
+   （frames 是我们挑好的，所以 seg-thresh 0.0 = 全段照用）→ 素材门禁 → `tests/asset.lua install`
+5. 一行 JSON 里 `sprites` 字段带 `dir/gate/frames/cell/segment/bbox/key/cmd`
+
+**实测（`--from-mp4` 复用骑士那条视频，零成本）**：
+`SLICE CHECK PASS frames=24 cell=280x356 opaque_med=18.0% opaque_min=16.5% motion=7.91`，
+入库冒烟 `godot/assets/kn360_test`（manifest 24 帧 6×4 格）→ 已删。等价于 §12.15.18 手工那套。
+
+**边界**：这是**展示用** 2D 视频/gif/精灵表，不是真 3D mesh（要 mesh 走 TripoSR 那条，未验）。
+产出的 24 帧精灵表可当游戏素材（1 帧 = 一个 15°/30° 朝向，投影层按朝向切帧）。

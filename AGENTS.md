@@ -174,7 +174,10 @@ luajit -e 'local f=io.open(os.getenv("HOME").."/iso_gen/live1/cmd","a"); f:write
 
 # 正面图 → 360° 转身展示图（角色展示：图生视频 + 自动抠底 + 上传图床 + 出 gif，一条命令）
 luajit tools/turn360.lua <正面图.png|jpg> --name <名> [--style cartoon|photo] [--bg gray|auto] [--dry]
-#   → TURN360 {"ok":true,"gif":…,"mp4":…,"credits":…}；8s≈6.848 credits≈¥4.57
+       [--install godot/assets/<名>360] [--frames 24] [--cell 280x356] [--from-mp4 <已有mp4>]
+#   → TURN360 {"ok":true,"gif":…,"alpha_gif":…,"mp4":…,"sprites":{…,"gate":"SLICE CHECK PASS …"},"credits":…}
+#   默认第 5 步走完 vid2sprite（24 帧）+ 素材门禁，--install 直接入库 → 正面图→可玩 360° 素材
+#   --from-mp4 = 复用已有 mp4 只重出 gif/素材（credits=0）
 #   细节/坑（video 只认 http 图片 URL、必须 --image 图生视频锁形象）见 design.md §12.15.19
 
 # 编 C 内核
