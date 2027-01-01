@@ -31,6 +31,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `luajit tools/apimart.lua {image\|video\|task\|get\|post\|balance}` | **apimart.ai API 客户端**（LuaJIT FFI + libcurl，纯 Lua 不 fork curl/jq）：`image --prompt … [--ref png…] [--size] [--res] [--n] [--out]` 出图、`video --prompt … --model seedance-2.0-fast [--image URL]` 出视频、`task <id>` 查任务、`balance` 查余额。**API 文档：https://docs.apimart.ai/cn**（英文版 `/en`），密钥 `~/.env: APIMART_API_KEY` |
 | `luajit tests/slice.lua <sheet.png> … / --check <dir>` | **切片 + 素材门禁**：白底抠透明/统一缩放/脚底对齐；门禁 5 条判据（帧数·尺寸·非空白·相邻帧有变化·脚底对齐），坏夹具自证 `godot/tests/asset_mutate.lua` |
 | `godot/tests/turn_probe.lua`（`TURN_OUT=out/turn_probe`） | **路线② 多视角假转身探针**：三视角（侧面/3-4/正面）16 帧行走表按 yaw 切 + 2 帧 `scale.x` 挤压过渡 → `out/turn_probe/{t*.png,turn.gif,thumbs.png}`；游戏里 `ISO_TURN=1` 启用（默认关，门禁不变） |
+| `luajit tools/turn360.lua <正面图>` | **一张正面图 → 360° 转身展示图**（角色展示用）：自动抠底/贴方底 → catbox 图床 → 图生视频(seedance-2.0-fast) → 抽帧出 gif；一行 `TURN360{ok,gif,mp4,credits}`（design.md §12.15.19） |
 | `luajit tests/editor.lua "<ops>"` | 编辑器 agent（无界面编辑器：开场景/看树/改属性/存盘） |
 | `luajit tests/live.lua out/live` | 互动模式端到端自测（外部进程发 `key/act/shot` → 引擎跑真回合 → 回放同 hash） |
 | `helper/iso_game.lua` | **M5**：lite 工具封装（`iso_game{action=gate\|sim\|selftest\|play\|shot\|diff\|movie}`）拿到三元组；`shot` 出单帧 png，`diff` 给两图的 mean/peak/changed_frac/ssim/phash/roi |

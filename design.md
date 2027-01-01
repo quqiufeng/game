@@ -1420,3 +1420,37 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 
 **产物**：`out/asset_turn360c/{knt360_0..23.png, sheet.png, manifest.json, meta.json, turn360.gif, preview.png, big.png}`；
 gif 已发微信（`turn360.gif`，24 帧 12fps，约 440KB）。**未接投影层**（同上：可替换 `ISO_TURN` 或做转身触发）。
+
+#### 12.15.19 一条命令：正面图 → 360° 转身展示图（角色展示用）
+
+**需求**：「给已经生成好的正面图出 3D 转动图，角色展示用」——照片/立绘 → 原地转一圈的展示 gif。
+
+**一条命令**：
+```bash
+luajit tools/turn360.lua out/asset_kntest/xxx.png --name knight --style cartoon
+# 真人照片：luajit tools/turn360.lua ~/photo.jpg --name person --style photo
+```
+输出一行 `TURN360 {"ok":true,"name":…,"gif":…,"mp4":…,"credits":6.848,"sq":…,"url":…}`，
+退出码 0/1/2。产物 `<out>/<name>_turn360.gif`（`--gif-width 400` 默认）+ `<out>/<name>_*.mp4`。
+
+**五步（都在 tool 里，别再手工拼）**：
+1. **prep**：贴到 1024² 纯色方图、人物居中占 70%。有 alpha 直接用；不透明图自动 `rembg` 抠一次。
+   底色默认 `--bg gray`（210,210,215，实测最稳）；`--bg auto` = 挑「离角色颜色最远」的候选底
+   （银甲骑士会挑洋红 —— 对比最强但不好看，展示用还是 gray）。`--bg green|dark|r,g,b` 可指定。
+2. **upload**：`curl -F reqtype=fileupload https://catbox.moe/user/api.php` → `https://files.catbox.moe/…png`。
+   **apimart 的 video `image_urls` 只认 http/https（`data:…;base64` 一律 400）**，所以必须走公网图床；
+   上传结果缓存在 `<out>/url.txt`，同一个 sq.png 不重复上传（`--dry` 只做到这一步就返回）。
+3. **video**：`apimart /videos/generations`，`model=seedance-2.0-fast`，`--image <URL>` **图生视频**
+   （纯文生视频锁不住形象，见 §12.15.17 的坑）。prompt 固定模板：原地匀速转 360°（正→右→背→左→正）、
+   脚不动、静态机位无缩放、背景保持均匀 + 按 `--style` 追加 `2D cartoon …` 或 `Photorealistic …`。
+   8s = 6.848 credits ≈ ¥4.57（4s 4.524→ 见 §12.15.17 的按秒线性）。
+4. **gif**：`ffmpeg -vf "fps=12,scale=400:-1"` 抽帧 → `palettegen max_colors=200` 合成 gif。
+5. 打印 `TURN360 {…}` 一行 JSON（含 credits）。
+
+**实测（两次，都成）**：
+- 真人照片（跑步照，先去底/去水印）→ `out/vid_person/turn360.gif`（400 宽 97 帧 3.9MB）
+- 卡通骑士正面帧 `knight_walk16_front/kntfr_0.png --style cartoon` → `out/turn360_knifront/knifront_turn360.gif`
+  （横幅 1024²、`bg=magenta` 那次是 auto；逐帧 `thumbs.png` 确认 正→侧→背→侧→正 一圈连贯、形象不飘）
+
+**边界**：这是**展示用** 2D 视频/gif，不是真 3D mesh（要 mesh 走 TripoSR 那条，未验）。
+要能被游戏当素材用还得再走 §12.15.18 的 vid2sprite 抽帧 + 素材门禁。

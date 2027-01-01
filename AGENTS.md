@@ -172,6 +172,11 @@ luajit tests/live.lua out/live        # 端到端自测（含重放等价断言�
 # 手动：ISO_LIVE=$HOME/iso_gen/live1 godot --path godot &  然后
 luajit -e 'local f=io.open(os.getenv("HOME").."/iso_gen/live1/cmd","a"); f:write("key right 1\n"); f:close()'
 
+# 正面图 → 360° 转身展示图（角色展示：图生视频 + 自动抠底 + 上传图床 + 出 gif，一条命令）
+luajit tools/turn360.lua <正面图.png|jpg> --name <名> [--style cartoon|photo] [--bg gray|auto] [--dry]
+#   → TURN360 {"ok":true,"gif":…,"mp4":…,"credits":…}；8s≈6.848 credits≈¥4.57
+#   细节/坑（video 只认 http 图片 URL、必须 --image 图生视频锁形象）见 design.md §12.15.19
+
 # 编 C 内核
 ./native/build.sh
 ```
