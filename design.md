@@ -1831,3 +1831,16 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 **顺手发现的另一个洞（未修）**：`--write-movie` 给的**目录不存在**时两种模式都 **signal 11**
 （`out/hl_mv.log` 里的 backtrace，有 DISPLAY 也一样；目录建好就正常）——是 `MovieWriter` 开文件
 没查失败，跟 headless 无关，属于另一个小 bug。
+
+### 12.23 顺手补的洞：`--write-movie` 输出目录不存在 → signal 11（2027-01-01）
+
+**根因**（`servers/movie_writer/movie_writer.cpp` `MovieWriter::begin`）：
+`Ref<DirAccess> dir = DirAccess::open(path);` 目录不存在时返回**空 Ref**，下一行
+`dir->get_space_left()` 直接空指针解引用 → 段错误（跟 headless 无关，有 DISPLAY 一样崩）。
+
+**改法**（`patches/0004-movie-missing-dir-guard.patch`，4 行）：`dir.is_null()` 时 `WARN_PRINT` 一次
+（「cannot open output directory … recording will likely fail」），跳过空间检查，让后面的
+`write_begin()` 自己报错。判据：`--headless --write-movie <不存在的目录>/frame.png --quit-after 10`
+→ 改前 **rc=134 核心转储**，改后 **rc=2（干净退出）+ 一行可归因 WARNING**；
+有 DISPLAY 走同一路径一样 rc=2。增量编 13.3s。
+回归：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`；`tests/lint.lua` → `LINT PASS`。
