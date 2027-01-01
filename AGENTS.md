@@ -173,6 +173,8 @@ luajit tests/live.lua out/live        # 端到端自测（含重放等价断言�
 #   --agent-script "right:60;pick"        → gs.agent_script() 返回解析好的词表（C++ 解析）
 #   --agent-state  <path>                 → 每帧调 Lua 的 _agent_state()，写 {"frame","tick","state"} JSONL
 #   --agent-replay <trace> [--agent-range a:b] [--agent-loop] → gs.agent_replay()，区间回放/循环
+#   --agent-op sim|diff|play|shot [--agent-script S] [--agent-out DIR] [--agent-a A --agent-b B]
+#                                        → 单进程跑完（shot 要 xvfb-run + vulkan；headless 不出 png）
 #   --agent-gate "<词表>" [--agent-name demo2] [--agent-out dir] → 引擎跑 tests/gate.lua，
 #        打印一行三元组 JSON，退出码就是门禁退出码（F4/F8；Lua 报错也会打 AGENT_FAIL 行）
 #   细节与坑见 design.md §12.1「F1/F2/F3 落地片」（Lua 走 lua_setfenv，_G 里没有全局）
