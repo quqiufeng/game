@@ -1995,46 +1995,62 @@ selftest 红 → **17**（api：判别器自己坏了，门禁不可信）；gat
 （比例微调 170 vs 167 → 画面差 1 个 phash 位，仍在容差内，不用 --bless）；
 看图：`out/slashchk/a.png` 挥剑帧的角色与邻居走路角色同高、脚底同线（atk scale 1.055 生效）。
 
-### 12.28 offscreen Vulkan（headless 真出帧）：探查结论 + 为什么还没做（2027-01-01）
+### 12.28 offscreen Vulkan（headless 真出帧）：已落地（2027-01-01）
 
-**现状**：`--headless` 走 `DisplayServerHeadless`，它的 `create_func` 无条件
-`RasterizerDummy::make_current()`，且 `get_rendering_drivers_func()` 只列出 `{"dummy"}`
-（`servers/display/display_server_headless.{h,cpp}`）。所以
-`godot --headless --rendering-method mobile --rendering-driver vulkan` 也是 **dummy 渲染器**
-（日志里那堆 `RendererDummy… leaked` 就是它），headless 下没有 RenderingDevice 可言。
-「无 DISPLAY 也能出帧」现在靠的是 `~/iso_gen/godot/patches/0003-auto-xvfb.patch`
-（`godot_linuxbsd.cpp` 里 `lite_maybe_reexec_under_xvfb`：无 DISPLAY 时自己 re-exec 进 `xvfb-run -a`）。
+**问题**：`--headless` 走 `DisplayServerHeadless`，`create_func` 无条件 `RasterizerDummy::make_current()`，
+`get_rendering_drivers_func()` 只列 `{"dummy"}` → 哪怕显式给 `--rendering-driver vulkan` 也不出帧
+（日志里 `RendererDummy… leaked` 就是它）。没有显示器时过去只能靠 `0003-auto-xvfb.patch` 自己 re-exec 进 xvfb。
 
-**查过的路线 1：VK_EXT_headless_surface（失败，驱动层）**
-- 载入器确实列出了 `VK_EXT_headless_surface`（`vkEnumerateInstanceExtensionProperties` 24 个里就有它），
-  `vkCreateHeadlessSurfaceEXT(inst, {sType}, NULL, &surf)` 在 **NVIDIA RTX 3080 上返回 VK_SUCCESS**。
-- 但紧接着 `vkGetPhysicalDeviceSurfaceCapabilitiesKHR` / `vkGetPhysicalDeviceSurfaceFormatsKHR`
-  **在 NVIDIA 驱动里直接 SIGSEGV**（探针：`/tmp/vkhead4.c` `vkhead5.c`，打印到 `dev=NVIDIA GeForce RTX 3080`
-  下一行就 core dump）。同一个探针用 lavapipe（`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`）
-  是好的：`caps r=0 min=4 max=0 cur=4294967295x4294967295`。
-- 结论：**headless surface 这条路在 NVIDIA 专有驱动上走不通**（不是 Godot 的问题，裸 Vulkan 就崩）。
+**查过的两条路**：
+- `VK_EXT_headless_surface`（**不可用**）：loader 列了该扩展，`vkCreateHeadlessSurfaceEXT` 在 NVIDIA RTX 3080
+  返回 VK_SUCCESS，但紧接着 `vkGetPhysicalDeviceSurfaceCapabilitiesKHR/FormatsKHR` **驱动里 SIGSEGV**
+  （裸 Vulkan 探针复现；同探针 lavapipe 正常）。不是 Godot 的问题，不能用。
+- **不要 surface 的 RenderingDevice（采用）**：`RenderingDevice::initialize(ctx, INVALID_WINDOW_ID)` 这条路
+  `main_surface == 0` 时本来就能跑（frame_count=1、设备选择 `present_supported || main_surface == 0`、
+  队列选无 surface 的重载），只需解三个卡点。
 
-**查过的路线 2：完全不要 surface（可行，但要有意改三处）**
-`servers/rendering/rendering_device.cpp` 的 `RenderingDevice::initialize(context, p_main_window)`：
-- `p_main_window != INVALID_WINDOW_ID` 时会 `surface_get_from_window()` 并 `ERR_FAIL_COND_V(main_surface == 0)`；
-  但整条 pipeline 在 `main_surface == 0` 时是可运行的：`frame_count = 1`、
-  设备选择走 `detect_device && (present_supported || main_surface == 0)`、
-  主队列 `command_queue_family_get(bits, 0)`（`p_surface != 0` 才查 present 支持）。
-- **坑 1**：`is_main_instance = (singleton == this) && (p_main_window != INVALID_WINDOW_ID)`
-  → 传 INVALID 会让主设备不是「main instance」（影响 header 打印、project pipeline cache、
-  以及 `submit()/sync()` 的 `ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.")` 守卫）。
-  需要把「主实例」与「有窗口」解耦。
-- **坑 2**：`screen_create(MAIN_WINDOW_ID)` → `driver->swap_chain_create(surface)` 需要 surface；
-  `screen_prepare_for_drawing()` 在 `screen_swap_chains` 里找不到就 `ERR_FAIL_COND_V_MSG` 每帧刷 ERROR，
-  而 `RendererCompositorRD::blit_render_targets_to_screen()`（`renderer_compositor_rd.cpp:43`）正是每帧走它。
-  没 swapchain 时必须让 blit 静默跳过（它已经有 `if (err != OK) return;` 的「窗口最小化」早退，可以把错误来源改掉）。
-- **坑 3**：`DisplayServer::can_create_rendering_device()` 硬编码 `name == "headless" → false`（`display_server.cpp:2194`），
-  要一并放开。
+**改法**（补丁 `~/iso_gen/godot/patches/0006-offscreen-vulkan-headless.patch`，200 行，5 个文件）：
+1. `servers/display/display_server_headless.{h,cpp}`：`get_rendering_drivers_func()` 增 `"vulkan"`；
+   `create_func` 在 **`--rendering-driver vulkan` 且来源是命令行**（`RENDERING_SOURCE_COMMANDLINE`）时，
+   建 `RenderingContextDriverVulkan` + `RenderingDevice::initialize(ctx, INVALID_WINDOW_ID, /*force_main_instance*/true)`
+   + `RendererCompositorRD::make_current()`；失败则 WARN 并回落 dummy。析构里 `memdelete` 设备/上下文
+   （顺序同 DisplayServerX11：**不要**自己先调 `finalize()`，析构会再调一次 → SIGABRT）。
+   `window_can_draw/can_any_window_draw` 返回 `rendering_device != nullptr`（让渲染循环真跑）。
+   另外把 `p_resolution` 写进 `size`（headless 过去恒 64x64 → 离屏帧只有 64x64）。
+2. `servers/rendering/rendering_device.{h,cpp}`：`initialize(..., bool p_force_main_instance = false)`，
+   `is_main_instance` 不再等同于「有窗口」（否则 headless 设备不算主实例：header/pipeline cache 不生效，
+   且 `submit()/sync()` 的 main-instance 守卫会拦）；`screen_prepare_for_drawing` 无 swapchain 时静默
+   返回 `ERR_CANT_CREATE`（`blit_render_targets_to_screen` 已有「窗口最小化」早退，不再每帧刷 ERROR）。
+3. `servers/display/display_server.cpp`：删掉 `can_create_rendering_device()` 里 `name == "headless" → false`
+   的硬编码短路（下面本来就会看有没有真设备）。
 
-**结论（待办，未动手）**：要真做，新增一个 `DisplayServerOffscreen`（照 `DisplayServerHeadless` 抄 stub，
-把 `create_func` 改成：建一个 `RenderingContextDriverVulkan` 子类（`_get_platform_surface_extension()` 返回
-nullptr，`surface_create` 返回占位 Surface 或干脆不建）+ `RenderingDevice::initialize(ctx, INVALID)` +
-`RendererCompositorRD::make_current()`），并按上面坑 1~3 各打一个小补丁；
-截图路径不受影响（`main.lua` 的 shot 用 `get_viewport().get_texture().get_image()`，读的是 RD 渲染目标，不是屏幕 swapchain）。
-预估 150~300 行引擎 C++、3~4 个文件 + 12s 增量编循环 + 一遍 `tests/all.lua` 对照。
-**在此之前 headless 出帧继续用 auto-xvfb（已验，gate demo2 全绿）。**
+**已规避但没走的路：** 新增 DisplayServerOffscreen 类（照 headless 抄一份）——不需要，直接复用 DisplayServerHeadless
++ 条件分支即可，少 200 行重复代码。
+
+**判据**（`luajit tests/offscreen.lua`，已进 `tests/all.lua` 的 offscreen stage）：
+```
+luajit tests/offscreen.lua
+→ {"ok":true,"status":"ok","exit_code":0,
+   "offscreen_sha":"c4d4549bfa04cf6477f8fa697a5cfc037115071c102e097846262454af1fa796",
+   "display_sha":"c4d4549bfa04cf6477f8fa697a5cfc037115071c102e097846262454af1fa796",
+   "note":"offscreen Vulkan 与显示驱动逐字节相同"}
+```
+即 `env -u DISPLAY -u WAYLAND_DISPLAY godot --headless --rendering-driver vulkan --path godot --agent-op shot --agent-script "right:20"`
+出的 `a.png` 与 xvfb 路径的 `a.png` **逐字节相同**（640x360，333436 字节）。无 GPU/Vulkan 时该 stage 记 `na`、exit 0。
+
+**注意 / 后悔药**：
+- 只有**显式** `--rendering-driver vulkan` 才走 offscreen；plain `--headless` 仍是 dummy（不悄悄起 GPU 设备，
+  老命令行行为不变）。
+- 退出时仍有 `ParticlesShaderRD never freed` / `RID leaked` 的 ERROR/WARNING（资源在渲染器收尾阶段释放顺序问题，
+  不是这次引入的；rc 仍 0，`tests/all.lua` 全绿）。
+- 截图路径没变：`main.lua` 用 `get_viewport().get_texture().get_image()`（RD 渲染目标），与 swapchain 无关。
+- 回退：不给 `--rendering-driver vulkan` 或换回 dummy 即回到旧行为；auto-xvfb 补丁保持不动（真显示路径照旧）。
+
+**验证命令汇总**：
+```bash
+# offscreen 真出帧（无 DISPLAY）
+env -u DISPLAY -u WAYLAND_DISPLAY ~/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64 \
+  --headless --rendering-driver vulkan --path godot --agent-op shot --agent-script "right:20" --agent-out ~/iso_gen/offshot
+luajit tests/offscreen.lua        # 两条路 sha256 相同 → ok
+luajit tests/all.lua              # 7 stage 全绿（lint/lint_selftest/portable/snapshot/selftest/offscreen/gate）
+```
