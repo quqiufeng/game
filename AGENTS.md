@@ -173,6 +173,7 @@ luajit tests/live.lua out/live        # 端到端自测（含重放等价断言�
 #   --agent-script "right:60;pick"        → gs.agent_script() 返回解析好的词表（C++ 解析）
 #   --agent-state  <path>                 → 每帧调 Lua 的 _agent_state()，写 {"frame","tick","state"} JSONL
 #   --agent-replay <trace> [--agent-range a:b] [--agent-loop] → gs.agent_replay()，区间回放/循环
+#   --agent-op about → 一行 AGENT_ABOUT json（引擎自述 agent 能力，换版本第一件事）
 #   --agent-op sim|diff|play|shot|movie|thumbs|caps [--agent-script S] [--agent-out DIR] [--agent-a A --agent-b B]
 #                                        → 单进程跑完（shot 要 xvfb-run + vulkan；headless 不出 png）
 #   gs.agent_fail(gate, note) / gs.agent_exit_code(gate) → 引擎侧的归因通道 + §5 退出码字典（F4）

@@ -402,7 +402,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F3** | **回放/轨迹**：`--replay trace.jsonl` 逐帧重放 + 循环播放，录像可换视角 | 现在回放要重启进程重跑脚本，迭代慢 | 一条命令回放任意 tick 区间（✅ 2027-01-01 `--agent-replay/--agent-range/--agent-loop`，见 §12.1） |
 | **F4** | **失败归因**：失败时直接报「哪一层的哪个不变量」+ 退出码（沿用 §5 的 10–18 字典） | 归因现在在 `tests/gate.lua`，是外部脚本；引擎自带才能在引擎内部定位 | 坏输入夹具全红且分层正确（✅ 2027-01-01 两片：Lua 错误 → `AGENT_FAIL` 行 + exit 16；`gs.agent_fail` 归因通道 + 字典在引擎侧，见 §12.1） |
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
-| **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
+| **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}`（✅ 2027-01-01 第一片：`--agent-op about` 引擎自述 agent 面；27 项设备探针仍跑项目 `caps.lua`（`--agent-op caps`） |
 | **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
 | **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 `--agent-gate` + `--agent-op sim|diff|play|shot|movie|thumbs|caps`，全部进引擎，见 §12.1） |
 
@@ -475,6 +475,15 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   - 反例（换个词表但沿用 golden 名 demo2）→ `{"ok":false,"failed_gate":"visual","exit_code":18,…}`
     且符号/退出码一致（失败直接归因到层）。
 - 回归：`tests/caps.lua` → pass=25 fail=0 na=2。
+
+**F6 第一片（2027-01-01）：`--agent-op about` —— 引擎自述 agent 面（换版本第一件事）**
+- 动机：新会话/新分支最想知道的是「这个二进制到底有哪些 agent 能力」，原来是 grep `main.cpp`。
+- 实现：`agent_op == "about"` → 一行 JSON + `_exit(0)`，不启动任何服务/场景（`--headless` 也秒回）：
+  `{"ok":true,"exit_code":0,"engine":"godot","version":…,"fork":"lite-agent","features":{deterministic,seed,probe,timeline,state,script,replay,gate,fail_reason,headless_movie},"ops":[…],"flags":[…],"lua":{"gs":[agent_script,agent_replay,agent_fail,agent_exit_code,bulk,json_parse,json_stringify]}}`
+- 判据：`godot --headless --path godot --agent-op about` → rc=0，stdout 恰好 1 行 `AGENT_ABOUT {…}`
+  （实测 features 10 项全 true、ops 9 个、flags 15 个）。
+- 说明：27 项**设备**探针（shader/物理/音频…）仍是项目的 `godot/tests/caps.lua`，由 `--agent-op caps` 跑；
+  `about` 只描述**引擎自带的 agent 面**，两者不重叠。
 
 **F4 第二片（2027-01-01）：`gs.agent_fail(gate, note)` —— 归因字典与通道移到引擎，判据仍归项目**
 - 分工：**退出码字典（10–18 / 124 / 139）和 `AGENT_FAIL` 行格式归引擎**；「哪一层红了、note 写什么」
