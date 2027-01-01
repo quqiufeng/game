@@ -436,8 +436,14 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   `max_physics_steps_per_frame=1`（**恰好 1 步/帧**）、`physics_jitter_fix=0`（不抖）、
   `delta_smoothing=false`（不经平滑/平均，delta 就是 1/60）、`Math::seed(agent_seed)`（全局 RNG 定种，
   `randf()/randi()` 确定）、`max_fps=60` + vsync 关。
-- 新增 `--agent-seed <N>`（默认 20270101），要换随机流就改这个数；`Math::randomize()` 仍会覆盖种子，
-  **确定性模式下的玩法代码不要调 randomize()**（这条是唯一还靠约定的一条）。
+- 新增 `--agent-seed <N>`（默认 20270101），要换随机流就改这个数。
+- **`Math::randomize()` 在确定性下是空操作**（2027-01-01 补）：`core/math/math_funcs.cpp` 里加
+  `static bool random_locked`（`--agent-deterministic` 时置 true），`randomize()` 直接 return；
+  `Math::seed(n)` 仍可用（显式种子本身就是确定的）。`--agent-probe` 多吐 `random_locked` 字段
+  （开 flag = true / 普通 = false）。→ 于是「约定」清零：玩法代码调 randomize() 也破不了确定性。
+  **坑（编译时间）**：别把开关声明写进 `core/math/math_funcs.h` —— core 头一改全量重编 **6m38s**；
+  改用 `math_funcs.cpp` 里 `namespace LiteFork { set_random_locked(…) }` + `main/main.cpp` 里前置声明，
+  只编 2 个 cpp，**16.5s**（增量编从 13s 涨到 16.5s 是因为连 core 库一起重链，正常）。
 - `--agent-probe` 现在把这几个旋钮也吐出来（`max_physics_steps_per_frame / delta_smoothing /
   agent_deterministic / agent_seed / fixed_fps`），agent 可自查而不必猜。
 - 判据（都实测）：
