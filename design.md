@@ -653,7 +653,24 @@ shader 的 `flash`、血条 `bg/fg.position` 与 `fg.size`、相机 `offset/zoom
   → **段错误 rc=139**，必须 `fflush(stdout); _exit(0);` 硬退；③ `static Ref<FileAccess>` 会在进程退出（引擎已拆完）
   时才析构 → **段错误 rc=139**，要 `new Ref<FileAccess>` 堆上永不放（同理静态对象别碰引擎资源）。
 - 所以「改引擎」这条路是通的：**改一个 C++ 文件 → 12s 出二进制 → 用 `ISO_GODOT` 跑门禁验收**。
-  下一片可选 F2（`--script` 进引擎）或 F4（失败归因退出码 10–18 进引擎）。
+  （F2/F4 已于 2027-01-01 落地，见 §12.1 各「落地片」小节。）
+
+**第四刀（2027-01-01）：`nodes`（ObjectDB 对象数）是压测里的隐藏成本——查到最后是音频 backlog**
+- 症状：2001 帧 × 40 单位压测，`--agent-timeline` 的 `nodes` 从 **1962 涨到 3933**（≈ +1/帧），
+  `draw_avg` 557us；改前一直以为是节点数，其实是**对象数**（`nodes = ObjectDB::get_object_count()`）。
+- 定位手法（可复用）：拿 trace 逐字段做减法，看「哪一列变了才涨」——
+  - 把 trace 的 `units` 清空 → 仍然涨（**不是单位/节点**）
+  - 把 `player.x` 冻住 → 仍然涨（不是相机/玩家移动）
+  - 把 `resource` 钉成 0 → **不涨了**（1630→1631）→ 锁定 `res > prev_res` 那条分支
+  - 那条分支只做两件事：`_play_sfx(sfx_kill)` 和 `_emit_burst(...)`；
+    `ISO_AUDIO=0` 一关音频 → **不涨**（1676→1625）→ 是 `sfx.play()` 的对象
+- 结论：不是泄漏，是**快进压测时实时音频混音跟不上** —— `AudioStreamPlayback` 在
+  `AudioServer::playback_list` 里排队，2001 帧在 ~1s 墙钟里跑完，音频只混了 ~90 个 chunk。
+  真实游玩（实时）不会积；**压测/门禁不需要音频**。
+- 处置：`~/iso_gen/godot/perf/bench.sh` 加 `export ISO_AUDIO=${ISO_AUDIO:-0}`（项目侧 `main.lua`
+  本来就支持 `ISO_AUDIO=0`，一行都不用改）。**压测数字由此前的 565.8us 变为 533–541us**
+  （`loop_avg` 235.7→216、`draw_avg` 557→525），`nodes` 全程持平。
+- 教训：`nodes` 字段涨 = **对象数**涨，先按「每帧多一个对象」去查那个分支，不要先怪节点/渲染。
 
 ### 12.2 已动手：把 LuaJIT 内嵌成引擎的脚本语言（GDScript 退场，2026-12-31 实测通过）
 
