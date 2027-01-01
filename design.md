@@ -1383,6 +1383,8 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 **为什么第一次视频失败了**（要避的坑）：第一次直接用**文本 prompt**（没给 `--image`）出视频，模型自己画了一个「银头盔+金属靴」的骑士 —— 和我们素材（蓝羽+棕靴+大头）完全不是同一个角色。
 **必须先有正确的静态参考图、再用 `--image` 图生视频**（图生视频锁得住形象；文生视频锁不住）。
 
+**用户判定（2027-01-01）**：路线①/②「效果不行 / 很假」，**路线③「这个就好多了」→ 后续要假转身就只走这条**（别再回头试 keyframe 或深度横移）。
+
 **产物**：`out/asset_turn2/{kntturn_0..15.png, sheet.png, manifest.json, meta.json, turn16.gif, preview.png}`
 入库 `godot/assets/knight_turn16/`（96×160 × 16 帧，`turn16.gif` 已发微信）。
 **下一步（未接投影层）**：`ISO_TURN=1` 可改用这一组合（取代 5 档 keyframe），或做「转身触发」：静止时播 `knight_walk16`，
