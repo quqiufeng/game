@@ -1479,6 +1479,11 @@ luajit tools/turn360.lua <正面图> --name kn360 --install godot/assets/knight_
 `SLICE CHECK PASS frames=24 cell=280x356 opaque_med=18.0% opaque_min=16.5% motion=7.91`，
 入库冒烟 `godot/assets/kn360_test`（manifest 24 帧 6×4 格）→ 已删。等价于 §12.15.18 手工那套。
 
+**默认档已改成省钱档（2027-01-01，用户「ok」）**：`--model` 默认 `seedance-1-0-pro-fast`、
+`--vres` 默认 `480p`（8s ≈ 0.70 credits ≈ **¥0.47**）。想要好画质显式给
+`--model seedance-2.0-fast --vres 720p`（8s ≈ 6.85 credits ≈ ¥4.57，贵 10 倍）。
+输出 JSON 里新增 `model`/`vres` 两个字段，一眼确认这次花了哪一档的钱。
+
 **降本：`--vres 480p` + `--model seedance-1-0-pro-fast`（2027-01-01 实测）**
 单价（apimart 模型页「规格价格」表，1 credit=$0.1≈¥0.668；pricing 列表首行的 $/秒 只是最低档）：
 seedance-2.0-fast 480P 0.3984、**720P 0.856**（默认档，8s=6.848 credits≈¥4.57，就是之前的数）；

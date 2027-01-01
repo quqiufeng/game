@@ -5,7 +5,9 @@
 --   luajit tools/turn360.lua <正面图.png|jpg> --name knight [--out out/turn360_knight]
 --        [--style cartoon|photo] [--bg gray|auto|dark|green|r,g,b] [--duration 8]
 --        [--aspect 1:1] [--gif-width 400] [--fps 12] [--dry]
---        [--model seedance-2.0-fast] [--vres 480p|720p|1080p]   # 720P 是默认档（8s≈¥4.57），480P 便宜一半多
+--        [--model seedance-1-0-pro-fast] [--vres 480p|720p|1080p]
+--            省钱档是默认：seedance-1-0-pro-fast + 480p（8s≈0.70 credits≈¥0.47，实测门禁 PASS）
+--            要好画质：--model seedance-2.0-fast --vres 720p（8s≈6.85 credits≈¥4.57，贵 10 倍）
 --        [--from-mp4 <已有 mp4>]   # 跳过 prep/upload/video，只重出 gif（改 gif 参数/复现，不花钱）
 --        [--frames 24] [--cell 280x356] [--install godot/assets/<名>360] [--no-sprites]
 --
@@ -20,7 +22,8 @@
 --   6 打印   一行 JSON：TURN360 {"ok":true,"name":…,"gif":…,"mp4":…,"sprites":{…},"credits":…}
 --
 -- 退出码：0 成功 / 1 视频/上传失败 / 2 用法或读不到图。
--- 成本：seedance-2.0-fast 按秒计费（4s=3.424 credits≈¥2.29，8s=6.848≈¥4.57）。
+-- 成本：默认档 seedance-1-0-pro-fast 480p ≈0.088 credits/秒（8s≈0.70 credits≈¥0.47）；
+--       seedance-2.0-fast 720P ≈0.856 credits/秒（8s≈6.85 credits≈¥4.57）。
 
 local ROOT = io.popen("pwd"):read("*l")
 package.path = ROOT .. "/sim/game/?.lua;" .. ROOT .. "/tools/?.lua;" .. package.path
@@ -45,7 +48,7 @@ end
 
 -- ---------- 参数 ----------
 local o = { out = nil, name = nil, style = "", bg = "gray", duration = 8, aspect = "1:1",
-  gif_width = 400, fps = 12, dry = false, model = "seedance-2.0-fast",
+  gif_width = 400, fps = 12, dry = false, model = "seedance-1-0-pro-fast", vres = "480p",
   sprite_frames = 24, cell = nil, install = nil, no_sprites = false }
 local argv = { ... }
 local i = 1
@@ -345,5 +348,6 @@ end
 print("TURN360 " .. json.encode({
   ok = (not sprites) or sprites.ok == true, name = o.name, src = o.src, sq = sq, url = url,
   mp4 = mp4, gif = gif, alpha_gif = alpha_gif, key = keyhex, credits = credits, out = o.out,
+  model = o.model, vres = o.vres,
   sprites = sprites,
 }))
