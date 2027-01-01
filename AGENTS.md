@@ -311,6 +311,9 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 门禁画面不变）按 `TURN_PLAN={1,2,3,4,5,4,3,2}`（每档 32 tick）切 `(view-1)*16 + tick/8%16`。
 **不要用 scale.x 挤压当过渡（用户实测「很假、人物变形」）；过渡只能靠视角档位密 + 腿相位同源全局 tick。**
 探针 `godot/tests/turn_probe.lua`（默认 5 档，出 `turn5.gif`/`views_strip.png`）。
+**最终版（用户认可）：路线③ AI 视频转视角** —— nano 出绿幕参考图 → `--image` 图生视频(seedance-2.0-fast)
+→ `tools/vid2sprite.lua` 抽帧抠幕 → `install`；**360° 大尺寸版**见 design.md §12.15.18
+（8s 视频、`fps=12` 抽 97 帧、按帧差剖面取转动段等距挑 24 帧、cell 240x400，`knight_turn360/knt360_%d.png`）。
 
 ### 9.1 第二条线：骨骼 cutout（关键帧 → 任意动作，探针已跑通 16 tick 挥剑）
 

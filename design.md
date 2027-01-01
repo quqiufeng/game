@@ -1389,3 +1389,34 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 入库 `godot/assets/knight_turn16/`（96×160 × 16 帧，`turn16.gif` 已发微信）。
 **下一步（未接投影层）**：`ISO_TURN=1` 可改用这一组合（取代 5 档 keyframe），或做「转身触发」：静止时播 `knight_walk16`，
 转向前播一次 `knight_turn16` 16 tick 再切到对应朝向。
+
+#### 12.15.18 路线③b 360° 转身 + 大尺寸（2027-01-01）
+
+**用户要求**：「图片弄大点 转360度」→ 同一条图生视频链，只改 prompt/时长/cell。
+
+| 项 | 90° 版（§12.15.17） | **360° 版（本节）** |
+|---|---|---|
+| 视频 prompt | 「从纯侧身转 90° 面向镜头」 | 「原地**匀速转一整圈 360°**：侧→正→背→另一侧→回侧」 |
+| `--duration` | 4s | **8s**（6.848 credits，实测 193 帧 @24fps） |
+| 抽帧 | vid2sprite 自动分段 | 见下「静止段」 |
+| 帧数 × cell | 16 × 96×160 | **24 × 240×400**（2.5× 大） |
+| 入库 | `godot/assets/knight_turn16` | `godot/assets/knight_turn360`（`knt360_%d.png`） |
+| 门禁 | PASS motion=3.53 | PASS `opaque_med=23.8% motion=10.36` |
+
+**一条链（可直接复现）**：
+1. 出绿幕参考图（同 §12.15.17，图可复用 `out/vid_turn/idle/...jpg` 的 URL）
+2. `luajit tools/apimart.lua video --model seedance-2.0-fast --prompt "<360° 匀速转一整圈…>" --image <URL> --duration 8 --aspect 1:1 --out out/vid_turn360 --prefix turn360`
+3. `ffmpeg -i <mp4> -vf fps=12 out/vid_turn360/frames/f%03d.png`（8s → 97 帧）
+4. **等距挑 24 帧再喂 vid2sprite**（为什么：① 自动分段 `pick_segment` 会把最长「有差」段当动作段，这里头尾各有静止站姿帧，
+   挑出来段是 `[27,119]`，24 帧时首尾仍含静止帧；② **帧数太多会被门禁判死**：试过 32 帧 → `SLICE CHECK FAIL 5 项
+   （相邻帧几乎没变化 平均差 0.2~0.4 < 0.5）`，因为 360° 匀速转一圈分 32 份时相邻角度只差 11°，像素差不够）。
+   实测做法：按**帧差剖面**（相邻帧灰度平均差）找静止段，取转动段 `[12,90]`，等距挑 24 帧放进 `pick24/pNNN.png`，
+   再 `luajit tools/vid2sprite.lua out/vid_turn360/pick24 --out out/asset_turn360c --name knt360 --frames 24 --cell 240x400 --cols 6 --rows 4 --seg-thresh 0.0`
+   （`--seg-thresh 0.0` 让「全都是动作段」，picks = 0..23 原样按顺序用）。
+5. `luajit tests/asset.lua install out/asset_turn360c --dest godot/assets/knight_turn360`
+
+**为什么 240×400 而不是 96×160**：原视频是 960×960，角色 bbox 约 486×853 → cell 取 240×400 正好装得下
+（比例 0.6），`opaque_med` 23.8% 不因缩放糊；96×160 会把 960 的画面缩到 1/10 丢细节。
+
+**产物**：`out/asset_turn360c/{knt360_0..23.png, sheet.png, manifest.json, meta.json, turn360.gif, preview.png, big.png}`；
+gif 已发微信（`turn360.gif`，24 帧 12fps，约 440KB）。**未接投影层**（同上：可替换 `ISO_TURN` 或做转身触发）。
