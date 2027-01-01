@@ -169,6 +169,11 @@ luajit tests/editor.lua "open:res://main.tscn;tree;get::position;set::position=v
 
 # 互动模式（外部 luajit -e 像玩家一样操控真引擎里的一局）
 luajit tests/live.lua out/live        # 端到端自测（含重放等价断言）
+# 引擎侧 agent 开关（2027-01-01，F1/F2/F3）：
+#   --agent-script "right:60;pick"        → gs.agent_script() 返回解析好的词表（C++ 解析）
+#   --agent-state  <path>                 → 每帧调 Lua 的 _agent_state()，写 {"frame","tick","state"} JSONL
+#   --agent-replay <trace> [--agent-range a:b] [--agent-loop] → gs.agent_replay()，区间回放/循环
+#   细节与坑见 design.md §12.1「F1/F2/F3 落地片」（Lua 走 lua_setfenv，_G 里没有全局）
 # 手动：ISO_LIVE=$HOME/iso_gen/live1 godot --path godot &  然后
 luajit -e 'local f=io.open(os.getenv("HOME").."/iso_gen/live1/cmd","a"); f:write("key right 1\n"); f:close()'
 
