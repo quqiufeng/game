@@ -1915,12 +1915,15 @@ aarch64（qemu + 交叉编的 ARM LuaJIT，版本都不同）跑同一个 demo2 
 **判据**：`--agent-op nosuchop` → **rc=17** + 那一行 AGENT_FAIL（改前 rc=0）；`--agent-op about` 仍秒回
 `AGENT_ABOUT {…}`；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`。增量编 13.2s。
 
-**这一批补齐的账**（本机主表 4 个洞已关 3 个 + 顺手 2 个 bug）：
+**这批补齐的账**（主表 4 个洞全关 + 顺手 3 个 bug + 2 处连带补齐）：
 | 洞 | 状态 |
 |---|---|
-| 无显示时 shot/movie 出不了帧 | ✅ §12.22 引擎自己 re-exec `xvfb-run` |
-| `--write-movie` 目录不存在 signal 11 | ✅ §12.23 空 Ref 检查 |
-| 跨架构 sim_hash 说不清为什么稳 | ✅ §12.24 portable 判据 + lint libm 规则（double 只用 IEEE 正确舍入运算） |
-| agent 契约的假绿（未知 op rc=0） | ✅ §12.25 即本条 |
-| offscreen Vulkan（真 headless 出帧） | ⬜ 未做（要写不建窗口的 DisplayServer，量大） |
-| 3D 能力面 / 导出打包 / 英文文档 | ⬜ 未做（刻意不做 / 未排） |
+| 无显示时 shot/movie 出不了帧 | ✅ §12.22 引擎自己 re-exec `xvfb-run`（判据：无 DISPLAY + 非 headless + op 要像素 / `TRACE` / `ISO_LIVE`） |
+| 同上，**项目自己起的投影跑**（gate/play/movie）与**互动模式**（live） | ✅ 补 `getenv("TRACE")` 与 `getenv("ISO_LIVE")` 两条判据后：`env -u DISPLAY` 下 gate `ok=true`、selftest 7/7、movie 出帧、live `ok=true hash==replay_hash` |
+| `--write-movie` 目录不存在 signal 11 | ✅ §12.23 空 Ref 检查（rc 134 → 2） |
+| 跨架构 sim_hash 说不清为什么稳 | ✅ §12.24 portable A/B/C + lint libm 规则 |
+| **跨架构实测** | ✅ §12.24 D 断言：aarch64（qemu + 交叉编 ARM LuaJIT，版本都不同）`sim_hash` 与 x86_64 **逐位相同** |
+| agent 契约的假绿（未知 op rc=0） | ✅ §12.25 `--agent-op nosuchop` → rc=17 + AGENT_FAIL |
+| 英文契约 | ✅ `AGENTS.en.md`（退出码字典 / `--agent-op` 全表 / 命令 / 确定性规则） |
+| offscreen Vulkan（真 headless 出帧） | ⬜ 未做（要写不建窗口的 DisplayServer，量大；auto-xvfb 已覆盖「无 DISPLAY 也能出帧」的实际需求） |
+| 3D 能力面 / 导出打包 | ⬜ 未做（3D 刻意不做：2D 真值层要确定；导出打包是另一个问题，本机也没装 export templates） |
