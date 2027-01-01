@@ -12,7 +12,7 @@
 --        [--ref a.png …] [--size 1:1] [--res 1K|2K|4K] [--n 1] [--out DIR] [--prefix NAME]
 --        → 提交 /v1/images/generations → 轮询 → 下载到 DIR → 打印文件路径
 --   luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast
---        [--image URL …] [--duration 4] [--aspect 1:1] [--out DIR] [--prefix NAME]
+--        [--image URL …] [--duration 4] [--aspect 1:1] [--vres 480p|720p|1080p] [--out DIR] [--prefix NAME]
 --        → 提交 /v1/videos/generations → 轮询 → 下载 mp4
 --
 -- 密钥：环境变量 APIMART_API_KEY，或 ~/.env 里的 APIMART_API_KEY（自动读）。
@@ -280,6 +280,8 @@ function M.video_generate(o)
     duration = o.duration or 4,
     aspect_ratio = o.aspect_ratio or "1:1",
   }
+  -- 分辨率：不传就是模型默认档（seedance-2.0-fast 默认 720P，单价是 480P 的 2 倍多）
+  if o.resolution and o.resolution ~= "" then body.resolution = o.resolution end
   if o.image_urls and #o.image_urls > 0 then
     body.image_urls = json.array(o.image_urls)
   end
@@ -400,6 +402,7 @@ function M.cli(argv)
       elseif a == "--res" or a == "--resolution" then o.resolution = argv[i + 1]; i = i + 2
       elseif a == "--n" then o.n = tonumber(argv[i + 1]); i = i + 2
       elseif a == "--duration" then o.duration = tonumber(argv[i + 1]); i = i + 2
+      elseif a == "--vres" then o.resolution = argv[i + 1]; i = i + 2
       elseif a == "--aspect" or a == "--aspect-ratio" then o.aspect_ratio = argv[i + 1]; i = i + 2
       elseif a == "--out" then o.out = argv[i + 1]; i = i + 2
       elseif a == "--prefix" then o.prefix = argv[i + 1]; i = i + 2

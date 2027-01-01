@@ -5,6 +5,7 @@
 --   luajit tools/turn360.lua <正面图.png|jpg> --name knight [--out out/turn360_knight]
 --        [--style cartoon|photo] [--bg gray|auto|dark|green|r,g,b] [--duration 8]
 --        [--aspect 1:1] [--gif-width 400] [--fps 12] [--dry]
+--        [--model seedance-2.0-fast] [--vres 480p|720p|1080p]   # 720P 是默认档（8s≈¥4.57），480P 便宜一半多
 --        [--from-mp4 <已有 mp4>]   # 跳过 prep/upload/video，只重出 gif（改 gif 参数/复现，不花钱）
 --        [--frames 24] [--cell 280x356] [--install godot/assets/<名>360] [--no-sprites]
 --
@@ -67,6 +68,7 @@ while i <= #argv do
   elseif a == "--gif-width" then o.gif_width = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--fps" then o.fps = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--model" then o.model = argv[i + 1]; i = i + 2
+  elseif a == "--vres" then o.vres = argv[i + 1]; i = i + 2
   elseif a == "--from-mp4" then o.from_mp4 = argv[i + 1]; i = i + 2
   elseif a == "--frames" then o.sprite_frames = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--cell" then o.cell = argv[i + 1]; i = i + 2
@@ -171,7 +173,12 @@ end
 if not url then
   url = sh(string.format("curl -s -m 60 -F reqtype=fileupload -F fileToUpload=@%q https://catbox.moe/user/api.php", sq))
     :match("https://%S+")
-  if not url then fail("upload", "catbox 上传失败（没拿到 URL）：" .. tostring(url), 3) end
+  if not url then
+    -- catbox 主站会 502（实测），退到它的临时站 litterbox（1h 有效，够跑完这条视频）
+    url = sh(string.format("curl -s -m 60 -F reqtype=fileupload -F time=1h -F fileToUpload=@%q https://litterbox.catbox.moe/resources/internals/api.php", sq))
+      :match("https://%S+")
+  end
+  if not url then fail("upload", "图床上传失败（catbox + litterbox 都没拿到 URL）", 3) end
   local f = io.open(up_cache, "w"); f:write(url .. "\n"); f:close()
 end
 print("URL " .. url)
@@ -197,7 +204,8 @@ local okm, api = pcall(require, "apimart")
 if not okm then fail("video", "require apimart 失败: " .. tostring(api), 3) end
 local r, err = api.video_generate({
   model = o.model, prompt = prompt, image_urls = { url },
-  duration = o.duration, aspect_ratio = o.aspect, out = o.out, prefix = o.name,
+  duration = o.duration, aspect_ratio = o.aspect, resolution = o.vres,
+  out = o.out, prefix = o.name,
 })
 if not r then fail("video", err, 1) end
 mp4 = r.files and r.files[1]
@@ -216,43 +224,38 @@ sh(string.format("ffmpeg -v error -y -i %q -vf \"fps=%d,scale=%d:-1\" %q",
 sh(string.format("ffmpeg -v error -y -framerate %d -i %q -vf \"split[a][b];[a]palettegen=max_colors=200[p];[b][p]paletteuse\" %q",
   o.fps, frames_dir .. "/g%03d.png", gif))
 
--- 4b) 透明底：探键色 → chromakey → RGBA 帧 → 透明 gif
+-- 4b) 透明底：探键色 → **软键**（不是 ffmpeg chromakey）→ 透明 gif
+-- 为什么不用 chromakey：灰底（--bg gray，默认）时角色银甲和底色只差一点点，
+-- chromakey 的 similarity 会把**角色本身**也扣掉（实测 480P 那版透明 gif 只剩几点碎渣）。
+-- 改用和 sprites 同一套软键：alpha = clamp((|rgb-key|_1 - 60)/110, 0, 1)，任何底色都稳。
 local key_py = [==[
-import sys, numpy as np
+import sys, glob, numpy as np
 from PIL import Image
-a = np.asarray(Image.open(sys.argv[1]).convert("RGB")).astype(int)
-h, w, _ = a.shape
-c = np.array([a[0, 0], a[0, w - 1], a[h - 1, 0], a[h - 1, w - 1]])
-m = np.median(c, axis=0).round().astype(int)
-print("KEY=%02X%02X%02X" % tuple(m))
-]==]
-local key_py_path = o.out .. "/_key.py"
-do local f = io.open(key_py_path, "wb"); f:write(key_py); f:close() end
-keyhex = sh(string.format("%s %q %q", py, key_py_path, frames_dir .. "/g001.png")):match("KEY=(%x%x%x%x%x%x)")
-local alpha_dir = o.out .. "/alpha_frames"
-local alpha_gif = o.out .. "/" .. o.name .. "_turn360_alpha.gif"
-os.execute(string.format("rm -rf %q && mkdir -p %q", alpha_dir, alpha_dir))
-if keyhex then
-  sh(string.format("ffmpeg -v error -y -i %q -vf \"fps=%d,scale=%d:-1,chromakey=0x%s:0.13:0.06,format=rgba\" -pix_fmt rgba %q",
-    mp4, o.fps, o.gif_width, keyhex, alpha_dir .. "/a%03d.png"))
-  local mk_py = [==[
-import sys, glob
-from PIL import Image
-fs = sorted(glob.glob(sys.argv[1] + "/a*.png"))
+fs = sorted(glob.glob(sys.argv[1] + "/g*.png"))
+a0 = np.asarray(Image.open(fs[0]).convert("RGB")).astype(np.float32)
+h, w, _ = a0.shape
+corners = np.array([a0[0, 0], a0[0, w - 1], a0[h - 1, 0], a0[h - 1, w - 1]])
+key = np.median(corners, axis=0)
+keyhex = "%02X%02X%02X" % tuple(key.round().astype(int))
+print("KEY=" + keyhex)
 ims = []
 for f in fs:
-    im = Image.open(f).convert("RGBA")
-    al = im.getchannel("A").point(lambda v: 255 if v > 110 else 0)
-    im.putalpha(al)
+    a = np.asarray(Image.open(f).convert("RGB")).astype(np.float32)
+    d = np.abs(a - key).sum(axis=2)
+    al = np.clip((d - 60) / (170 - 60), 0, 1)
+    rgba = np.dstack([a.astype(np.uint8), (al * 255).astype(np.uint8)])
+    im = Image.fromarray(rgba, "RGBA")
+    im.putalpha(im.getchannel("A").point(lambda v: 255 if v > 110 else 0))
     ims.append(im.convert("P", palette=Image.ADAPTIVE, colors=200))
 ims[0].save(sys.argv[2], save_all=True, append_images=ims[1:], duration=int(1000 / int(sys.argv[3])),
             loop=0, transparency=0, disposal=2)
-print("ALPHAGIF", len(ims))
+print("ALPHAGIF %d" % len(ims))
 ]==]
-  local mk_py_path = o.out .. "/_alphagif.py"
-  do local f = io.open(mk_py_path, "wb"); f:write(mk_py); f:close() end
-  sh(string.format("%s %q %q %q %d", py, mk_py_path, alpha_dir, alpha_gif, o.fps))
-end
+local alphagif_py = o.out .. "/_alphagif.py"
+do local f = io.open(alphagif_py, "wb"); f:write(key_py); f:close() end
+local alpha_gif = o.out .. "/" .. o.name .. "_turn360_alpha.gif"
+local aout = sh(string.format("%s %q %q %q %d", py, alphagif_py, frames_dir, alpha_gif, o.fps))
+keyhex = aout:match("KEY=(%x%x%x%x%x%x)")
 
 -- ---------- 5) sprites：转身视频 → N 帧精灵表（vid2sprite + 素材门禁 + 可选入库） ----------
 -- 为什么要在 turn360 里做：视频模型出的是**带纯色底的不透明 mp4**，直接喂 vid2sprite 会因为

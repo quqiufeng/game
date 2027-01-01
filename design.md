@@ -1479,6 +1479,18 @@ luajit tools/turn360.lua <正面图> --name kn360 --install godot/assets/knight_
 `SLICE CHECK PASS frames=24 cell=280x356 opaque_med=18.0% opaque_min=16.5% motion=7.91`，
 入库冒烟 `godot/assets/kn360_test`（manifest 24 帧 6×4 格）→ 已删。等价于 §12.15.18 手工那套。
 
+**降本：`--vres 480p` + `--model seedance-1-0-pro-fast`（2027-01-01 实测）**
+单价（apimart 模型页「规格价格」表，1 credit=$0.1≈¥0.668；pricing 列表首行的 $/秒 只是最低档）：
+seedance-2.0-fast 480P 0.3984、**720P 0.856**（默认档，8s=6.848 credits≈¥4.57，就是之前的数）；
+**seedance-1-0-pro-fast 480P 0.088、720P 0.2** → 8s 480P = **0.704 credits ≈ ¥0.47**（1/10 价）。
+实测：`luajit tools/turn360.lua <图> --name kn480 --style cartoon --model seedance-1-0-pro-fast --vres 480p`
+→ 640×640/193 帧 mp4，gate `SLICE CHECK PASS frames=24 cell=206x232 opaque_med=16.5% motion=13.95`（PASS）。
+**结论：480P 够用**（最终 cell 才 206×232，源 640×640 富余）。`--vres` 经 `tools/apimart.lua video --vres` 的
+`body.resolution` 传下去（不传=模型默认 720P）。
+**踩到的两个坑**：(a) catbox 主站会 502 → 退 litterbox（`-F time=1h`，1h 有效）；(b) **灰底不能用 ffmpeg chromakey**——
+银甲和灰底只差一点点，similarity 会把角色也扣掉（480P 版透明 gif 只剩几点碎渣），透明 gif 必须走和 sprites 同一套
+软键 `alpha=clamp((|rgb-key|_1-60)/110,0,1)`（已改 turn360 的 4b 步）。
+
 **定论（2027-01-01，用户「这个就是转身的解决方案」）**：**假转身 / 朝向的唯一方案 = `tools/turn360.lua`**，
 即「正面图 → 图生视频转 360° → 24 帧精灵表（素材门禁 PASS）→ 入库」这一条命令。
 不再回头做路线①（深度图横移）、路线②（3~5 档关键帧）、也不再手工拼 vid2sprite 的步骤。
