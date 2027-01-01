@@ -70,6 +70,8 @@ particles_emitted = 0
 
 board = nil
 units_root = nil
+-- 战场地图背景（nano 出的俯视战场；读不到就退回纯色棋盘格）
+map_tex = nil
 unit_nodes = {}
 player_light = nil
 player_dot = nil
@@ -224,8 +226,12 @@ end
 
 function _make_tileset()
 	local img = gs.static("Image", "create", CELL_I, CELL_I, false, 5) -- FORMAT_RGBA8
-	img.fill(gs.Color(0.10, 0.11, 0.15))
-	local line = gs.Color(0.20, 0.22, 0.28)
+	if map_tex ~= nil then
+		img.fill(gs.Color(0.06, 0.07, 0.10, 0.12))   -- 有地图 → 只留淡格线
+	else
+		img.fill(gs.Color(0.10, 0.11, 0.15))
+	end
+	local line = map_tex ~= nil and gs.Color(1.0, 1.0, 1.0, 0.13) or gs.Color(0.20, 0.22, 0.28)
 	for x = 0, CELL_I - 1 do
 		img.set_pixel(x, 0, line)
 		img.set_pixel(x, CELL_I - 1, line)
@@ -312,6 +318,18 @@ function _build_scene()
 
 	flash_shader = gs.new("Shader")
 	flash_shader.code = FLASH_SHADER
+
+	-- 战场地图背景：铺满 640x360（nano 出图 1152x864，缩放到屏幕 640x360）
+	if map_tex ~= nil then
+		local bg_spr = gs.new("Sprite2D")
+		bg_spr.name = "BattleMap"
+		bg_spr.texture = map_tex
+		bg_spr.centered = true
+		bg_spr.position = gs.Vector2(320, 180)
+		bg_spr.scale = gs.Vector2(640.0 / 1152.0, 360.0 / 864.0)
+		bg_spr.z_index = -1
+		self.add_child(bg_spr)
+	end
 
 	board = gs.new("TileMapLayer")
 	board.name = "Board"
@@ -1000,6 +1018,16 @@ function _ready()
 	end
 	frames_res = _make_frames()
 
+	-- 战场地图（nano 出的俯视战场 1152x864）：读不到就整段跳过 → 退回纯色棋盘格
+	do
+		local img = gs.new("Image")
+		if img.load(ps.globalize_path("res://assets/battlemap/bmap.png")) == 0 then
+			local t = gs.new("ImageTexture")
+			t.set_image(img)
+			map_tex = t
+		end
+	end
+
 	-- 挥剑帧（16 帧 96x160）：拿不到就整段跳过（atk_frames 为 nil，只画圆点）
 	local function load_group(fmt, n, into)
 		local got = 0
@@ -1030,7 +1058,8 @@ function _ready()
 	for _ in pairs(steps_by_tick) do
 		nsteps = nsteps + 1
 	end
-	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s",
-		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src)))
+	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s map=%s",
+		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src),
+		map_tex ~= nil and "battlemap" or "off"))
 	print("[boot] total=" .. tostring(math.floor((os.clock()-_b0)*1000)) .. "ms")
 end
