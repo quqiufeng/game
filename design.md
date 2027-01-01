@@ -1836,9 +1836,15 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 | 同上 `luajit tests/selftest.lua` | **7/7 全红在预期层（PASS）** |
 | 同上 `tests/play.lua "wait:60" out/x` / `tests/movie.lua "wait:10" out/y 6` | 有 trace/plan/log；movie 出 11 帧 + `thumbs.png`（3×2） |
 | 同上 `luajit tests/live.lua out/live` | **`ok=true`**，`hash == replay_hash`（`9dcafaa3…`），`shot=true`，tick=278 |
+| **xvfb 路径 vs 真 DISPLAY 路径同一张图** | `PIXDIFF {"changed_frac":0,"mean":0,"peak":0,"ssim":1,"phash_a":"809251b5b2363693","phash_b":"809251b5b2363693","roi":{"board":{"ssim":1},"hud":{"ssim":1}}}` —— **逐像素相同** |
 
 **诚实**：这不是 offscreen Vulkan（那要写一个不建窗口的 DisplayServer，还没做）。它补的是
 「**引擎自己能起显示**」这条：一台没有 X 的机器上 `godot --agent-op shot` 直接可用。
+
+**xyfb 不是降级路径（实测）**：同一脚本 `wait:40` 在真 `DISPLAY=:0` 与 `env -u DISPLAY`（走
+auto-xvfb）各截一张 `a.png`，`--agent-op diff` 比对 → `changed_frac=0 mean=0 peak=0 ssim=1`
+`phash_a == phash_b == 809251b5b2363693`，`roi.board.ssim=1 roi.hud.ssim=1`。**逐像素相同** ——
+所以自动 re-exec 到 xvfb 不会让门禁/截图结果变样（否则「无 DISPLAY 也能跑」就成了另一个画面）。
 **顺手发现的另一个洞（未修）**：`--write-movie` 给的**目录不存在**时两种模式都 **signal 11**
 （`out/hl_mv.log` 里的 backtrace，有 DISPLAY 也一样；目录建好就正常）——是 `MovieWriter` 开文件
 没查失败，跟 headless 无关，属于另一个小 bug。
