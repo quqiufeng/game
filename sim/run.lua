@@ -14,7 +14,7 @@ local sha = require("sha256")
 
 local function parse_args()
   local o = { script = "", json = false, replay = false, trace_out = "", plan_out = "", out = ".",
-              snap_out = "", from_snap = "" }
+              snap_out = "", from_snap = "", text = false, text_every = 0 }
   local i = 1
   while i <= #arg do
     local a = arg[i]
@@ -26,6 +26,8 @@ local function parse_args()
     elseif a == "--out" then i = i + 1; o.out = arg[i] or "."
     elseif a == "--snap-out" then i = i + 1; o.snap_out = arg[i] or ""
     elseif a == "--from-snap" then i = i + 1; o.from_snap = arg[i] or ""
+    elseif a == "--text" then o.text = true
+    elseif a == "--text-every" then i = i + 1; o.text_every = tonumber(arg[i]) or 0
     end
     i = i + 1
   end
@@ -78,6 +80,11 @@ local function snap_tick()
 end
 
 local ev_sent = 0
+local draw_text   -- 定义在后面（world-as-text），先声明
+local function maybe_text()
+  if o.text_every > 0 and g.tick % o.text_every == 0 then draw_text() end
+end
+
 local function emit_trace()
   if not trace_f then return end
   local evs = json.array()
@@ -114,6 +121,38 @@ local function resolve(p)
   return abspath(o.out .. "/" .. p)
 end
 
+-- ---------- world-as-text（借 Shards/Artificer：agent 直接读世界，不必解 JSON） ----------
+local C = require("config")
+draw_text = function(tag)
+  local rows, cols = C.ROWS, C.COLS
+  local grid = {}
+  for r = 0, rows - 1 do
+    local line = {}
+    for c = 0, cols - 1 do line[c + 1] = "." end
+    grid[r + 1] = line
+  end
+  local function put(x, y, ch)
+    local c, r = math.floor(x) + 1, math.floor(y) + 1
+    if r >= 1 and r <= rows and c >= 1 and c <= cols then grid[r][c] = ch end
+  end
+  for _, u in ipairs(g.units) do
+    put(u.x, u.y, u.hp >= u.max and "e" or (u.hp * 2 <= u.max and "x" or "E"))
+  end
+  put(g.player.x, g.player.y, "@")
+  if g.selected ~= json.null and g.selected ~= nil then
+    for _, u in ipairs(g.units) do if u.id == g.selected then put(u.x, u.y, "*") end end
+  end
+  local out = {}
+  out[#out + 1] = string.format("-- tick %d%s -- hp=%d res=%d wave=%d base(L/R)=%d/%d units=%d%s%s",
+    g.tick, tag and (" [" .. tag .. "]") or "", g.player.hp, g.resource, g.wave,
+    g.bases.left, g.bases.right, #g.units,
+    g.over and " OVER winner=" or "", g.over and tostring(g.winner) or "")
+  for r = 1, rows do out[#out + 1] = "|" .. table.concat(grid[r]) .. "|" end
+  out[#out + 1] = " @=player *=selected e=full E=hurt x=near-death .=empty   (列 0.." .. (cols - 1) ..
+    " 从左到右, 行 0.." .. (rows - 1) .. " 从上到下)"
+  print(table.concat(out, "\n"))
+end
+
 local function run_steps()
   local steps_at_tick = {}
   local last_tick = 0
@@ -122,12 +161,12 @@ local function run_steps()
     if cmd == "right" or cmd == "left" or cmd == "up" or cmd == "down" then
       local n = tonumber(st.arg) or 0
       g:key(cmd, true)
-      for _ = 1, n do g:step(); emit_trace(); snap_tick() end
+      for _ = 1, n do g:step(); emit_trace(); snap_tick(); maybe_text() end
       g:key(cmd, false)
       last_tick = g.tick
     elseif cmd == "wait" then
       local n = tonumber(st.arg) or 0
-      for _ = 1, n do g:step(); emit_trace(); snap_tick() end
+      for _ = 1, n do g:step(); emit_trace(); snap_tick(); maybe_text() end
       last_tick = g.tick
     elseif cmd == "pick" or cmd == "ult" or cmd == "whirl" then
       g:act(cmd)
@@ -142,7 +181,7 @@ local function run_steps()
           if d < 0.05 then return true end
           g:key("right", dx > 0); g:key("left", dx < 0)
           g:key("down", dy > 0); g:key("up", dy < 0)
-          g:step(); emit_trace(); snap_tick(); last_tick = g.tick
+          g:step(); emit_trace(); snap_tick(); maybe_text(); last_tick = g.tick
           return false
         end
         while not step_toward() and g.tick < 3600 do end
@@ -251,6 +290,7 @@ if o.replay then
   end
 end
 
+if o.text and o.text_every == 0 then draw_text("final") end
 if o.json then
   print(g:state_json())
 end

@@ -1746,3 +1746,28 @@ CLI 等价：`--script "right:60;wait:2040"` 与 `"right:60;wait:1940" --snap-ou
 
 **回归**：`tests/selftest.lua` → 7/7 PASS；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0
 roi_hud=1.0000 roi_board=1.0000`（玩法/哈希没动）；`tests/snapshot.lua` → 6 条断言全绿 rc=0。
+
+### 12.20 借 Shards/Artificer 的 world-as-text：棋盘画成 ASCII，agent 直接读世界（2027-01-01）
+
+**借什么**：Shards 的卖点是「world as text, typed actions」，Artificer 是「structured inspection」——
+agent 不该为了知道「我站哪、怪在哪」去解一段 JSON，直接把世界画给它看。
+
+**改法**（`sim/run.lua`，纯输出层，**不参与哈希、不改玩法**）：
+- `--text`：跑完把棋盘画成 ASCII；
+- `--text-every N`：每 N tick 画一张（看走势，不只看末态）。
+- 图例：`@`=player、`*`=selected（选中目标覆盖在单位上）、`e`=满血、`E`=受伤、`x`=残血（hp≤max/2）、
+  `.`=空；抬头一行给 tick/hp/res/wave/基地血/单位数，末尾说明坐标方向。
+
+```
+-- tick 120 [final] -- hp=100 res=0 wave=1 base(L/R)=100/100 units=3
+|.......@.*|
+|.........e|
+|.........e|
+```
+- 判据：`--text` 与不带 `--text` 的 `sim_hash` **完全相同**（`abd4f5e9…` 实测）；
+  `sim/run.lua --script "right:120;pick;ult;wait:60" --text --text-every 60` 出 3 张图。
+- **坑**：`maybe_text()` 在 `emit_trace()` 旁边（文件前部），`draw_text` 定义在 `run_steps()` 之前
+  → 报 `attempt to call global 'draw_text' (a nil value)`。Lua 要**先 `local draw_text` 前置声明**，
+  再在后面 `draw_text = function(tag)` 赋值（不是 `local function`）。
+
+**回归**：`selftest` 7/7 PASS；`tests/snapshot.lua` SNAP OK；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`。
