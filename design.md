@@ -1479,5 +1479,10 @@ luajit tools/turn360.lua <正面图> --name kn360 --install godot/assets/knight_
 `SLICE CHECK PASS frames=24 cell=280x356 opaque_med=18.0% opaque_min=16.5% motion=7.91`，
 入库冒烟 `godot/assets/kn360_test`（manifest 24 帧 6×4 格）→ 已删。等价于 §12.15.18 手工那套。
 
+**定论（2027-01-01，用户「这个就是转身的解决方案」）**：**假转身 / 朝向的唯一方案 = `tools/turn360.lua`**，
+即「正面图 → 图生视频转 360° → 24 帧精灵表（素材门禁 PASS）→ 入库」这一条命令。
+不再回头做路线①（深度图横移）、路线②（3~5 档关键帧）、也不再手工拼 vid2sprite 的步骤。
+需要朝向素材：`luajit tools/turn360.lua <正面图> --name <名> [--style cartoon|photo] --install godot/assets/<名>360`。
+
 **边界**：这是**展示用** 2D 视频/gif/精灵表，不是真 3D mesh（要 mesh 走 TripoSR 那条，未验）。
 产出的 24 帧精灵表可当游戏素材（1 帧 = 一个 15°/30° 朝向，投影层按朝向切帧）。
