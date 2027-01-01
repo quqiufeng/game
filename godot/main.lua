@@ -638,7 +638,7 @@ function sync_view()
 			-- 大招爆炸：只认 ev 里的 "ult"（whirl 只有挥剑）。帧推进 = st_tick - start，纯 tick 函数。
 			local st_tick2 = math.floor(tonumber(st.tick) or tick)
 			local bstart = -1
-			for back = 0, 15 do
+			for back = 0, 47 do
 				local tt = st_tick2 - back
 				local l = evs_at[tt]
 				if l then
@@ -656,7 +656,8 @@ function sync_view()
 					boom_start = bstart
 					nboom = nboom + 1
 				end
-				local bf = math.min(15, st_tick2 - bstart)
+				-- 3 tick/帧（16 帧 ≈ 48 tick ≈ 0.8s），和素材 12fps 的节奏接近
+				local bf = math.min(15, math.floor((st_tick2 - bstart) / 3))
 				boom_spr.position = ppos
 				if not boom_spr.visible then boom_spr.visible = true end
 				if boom_frame ~= bf then
