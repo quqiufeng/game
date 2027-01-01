@@ -1677,3 +1677,41 @@ sheet 16 帧是标准走路循环（`out/walk_kn/asset_knwalk/sheet.png`，侧�
 - **为什么放仓库**：fork 的改动此前无法随 push 上 GitHub；35.9MB < GitHub 单文件 50MB 警告线。
 - **坑**：`.gitignore` 里有 `*.tar.gz`（会被忽略，要 `git add -f`）——本包用 `.tar.zst` 不受影响；
   tar 的 `--exclude` 要写相对名（`bin`），写 `./godot-4.8-stable/bin` 不生效（第一次打包就这么错了，见 §12.1 第五刀附近）。
+
+### 12.18 借 0 A.D./Spring 的 lockstep 校验和：replay 逐 tick 比、红了指到 tick+字段（2027-01-01）
+
+**借什么**：0 A.D./Spring 的 lockstep 每回合（turn）记一个 checksum，两端比对 → 不同步立刻知道「第几回合」。
+我们原来 `--replay` 只比**末态** `sim_hash`（`REPLAY FAIL h1=… h2=…`），一个 bug 追不到是哪一 tick 开始分的。
+
+**改法**（`sim/run.lua`，纯 Lua，不动玩法/不动 sim_hash/画面逐字节不变）：
+- `--replay` 时主跑每 tick 记一个**便宜的 32 位校验和**（FNV-1a，直接读 `g.player/units/bases/…`，
+  不建表、不 `json.encode`、不 sha256），tick0 记 index 1。
+- 重放每 tick 比一次；不等 → 只在失败路径上把「正确那一路」重建到该 tick（`g3`），
+  `first_diff(g3:state(), g2:state())` 报**哪个字段**，并同时给两侧 sha256：
+
+```
+REPLAY FAIL tick=1 field=player.x csum1=922328720 csum2=-1513254528 h1=08ebaa… h2=10ddb3…
+REPLAY OK ticks=2000 h=8dfe3b12…      ← 通过时的行也多了 ticks=（原来只有 h=）
+```
+- `tests/gate.lua`：**退出码 11 + stderr 里有 `REPLAY FAIL`** → 归因 `replay`（原来会被 sim 层的
+  「sim 退出码 11」吃掉，报成 `sim`）；replay 层的 note 直接带那行 `REPLAY FAIL`（tick+field）。
+- 新坏输入夹具 **nondet**（`tests/selftest.lua` 第 7 个）：`gate --bad nondet` 给 L0 命令加
+  `SIM_BAD_REPLAY=1` → `sim/run.lua` 把输入日志第一条按键的 `d` 翻一下（模拟「输入日志记错/丢事件」）
+  → 必须红在 `replay` 层（rc=11）。**判别器自证 6 → 7 个夹具**。
+
+**量了再改（2000 tick `wait:2000 --replay`，3 轮取中）**：
+
+| 做法 | 耗时 | 相对 |
+|---|---|---|
+| 原来（只比末态 hash） | **3.5 ms** | 1× |
+| 朴素：每 tick `g:hash()`（全量 state+encode+sha256） | 318 ms | **90×** ← 砍掉 |
+| 现在：每 tick FNV-1a 32bit 直接读数 | **6.0 ms** | 1.7× |
+
+- 结论：**逐 tick 校验不要用全量哈希**（Lua 里 state 建表 + json.encode 才是成本），
+  32 位 FNV 读数是 1.7× 就够定位；sha256 只在失败路径算一次。
+- 回归：`selftest` 7/7 全红在预期层（`nondet → replay rc=11`）；
+  `gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`；
+  `luajit sim/run.lua --script "right:30;pick;wait:60" --replay --json` → `REPLAY OK ticks=90 h=881ce3e6…`。
+- 坑：改 `sim/run.lua` 时别用「从某行截到文件尾整段替换」（我第一次就这么写，把文件尾的
+  `if o.json then print(g:state_json()) end` 一起吃掉了 → gate 报 `sim --json 输出不是合法 JSON`，
+  7 个夹具全红在 sim 层）。

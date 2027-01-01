@@ -228,11 +228,17 @@ do
   local cmd = string.format(
     "luajit sim/run.lua --script %q --replay --json --trace-out %q --plan-out %q --out %q > %q 2> %q",
     gscript, RUN .. "/trace.jsonl", RUN .. "/plan.json", RUN, RUN .. "/l0.out", RUN .. "/l0.err")
+  -- 坏输入夹具 nondet：让 sim 的输入日志记错一条（模拟「不确定/日志丢事件」）→ 重放必须红在 replay 层
+  if o.bad == "nondet" then cmd = "SIM_BAD_REPLAY=1 " .. cmd end
   local rc, _ = run(cmd, 15)
   l0out = slurp(RUN .. "/l0.out") or ""
   local l0err = slurp(RUN .. "/l0.err") or ""
   if want.sim then
-    if rc ~= 0 then fail("sim", "sim 退出码 " .. rc .. " : " .. l0err:sub(-200))
+    if rc ~= 0 then
+      -- 退出码 11 = 重放分歧（sim/run.lua 的 REPLAY FAIL）：归因到 replay 层，别算成 sim 崩
+      local rline = l0err:match("REPLAY FAIL[^\n]*")
+      if rline and want.replay then fail("replay", "replay 未通过: " .. rline)
+      else fail("sim", "sim 退出码 " .. rc .. " : " .. l0err:sub(-200)) end
     else
       local okj, obj = pcall(jdec, l0out)
       if not okj or type(obj) ~= "table" then fail("sim", "sim --json 输出不是合法 JSON")
@@ -245,7 +251,11 @@ do
     end
   end
   if want.replay and not failed_gate then
-    if not l0err:find("REPLAY OK", 1, true) then fail("replay", "replay 未通过: " .. l0err:sub(-200)) end
+    if not l0err:find("REPLAY OK", 1, true) then
+      -- 逐 tick 校验和（sim/run.lua）：优先报「第几个 tick、哪个字段」分歧
+      local line = l0err:match("REPLAY FAIL[^\n]*")
+      fail("replay", "replay 未通过: " .. (line or l0err:sub(-200)))
+    end
   end
   plan = slurp(RUN .. "/plan.json") and jdec((slurp(RUN .. "/plan.json"))) or nil
   local tl = slurp(RUN .. "/trace.jsonl") or ""

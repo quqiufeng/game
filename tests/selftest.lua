@@ -1,4 +1,4 @@
--- 判别器自证（design.md §5 坏输入夹具）：6 个夹具必须全红，且红在预期那一层。
+-- 判别器自证（design.md §5 坏输入夹具）：7 个夹具必须全红，且红在预期那一层。
 -- 用法：luajit tests/selftest.lua        （全绿 → exit 0；有夹具没抓住 → exit 1）
 local ROOT = (arg[0]:match("^(.*)tests/selftest%.lua$") or ""):gsub("/$", "")
 if ROOT == "" then ROOT = "." end
@@ -25,9 +25,10 @@ local cases = {
   { "sprites",      "align",  "sim,replay,log,frame,motion,state,align" },
   { "short_frames", "frame",  "sim,replay,log,frame" },
   { "hash",         "align",  "sim,replay,log,frame,motion,align" },
+  { "nondet",       "replay", "sim,replay" },
 }
 
-print("== 坏输入夹具自证（6 个必须全红）==")
+print("== 坏输入夹具自证（7 个必须全红）==")
 local failed = 0
 for _, c in ipairs(cases) do
   local fixture, want, layers = c[1], c[2], c[3]

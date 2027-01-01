@@ -39,6 +39,33 @@ end
 -- 每 tick 的 trace 行：sim_state + sim_hash（哈希只覆盖 sim_state，见 sim.lua 的 M:hash）
 -- 额外带 ev：自上一行以来新增的事件（每条自带 t/e，t 才是它真正发生的 tick）。
 -- **只是透出探针数据，不参与哈希、不改玩法**——投影层要「哪一 tick 发生了什么」不必再靠 plan 配对。
+-- --replay 时逐 tick 留校验和（lockstep 的每回合 checksum：0 A.D./Spring 的做法）→
+-- 重放不再只比末态哈希，而是每 tick 比一次，红了能说「第几个 tick、哪个字段」分歧。
+-- **便宜**：FNV-1a 32bit 直接读数（不建表、不 encode、不 sha256）——全量 state+sha 每 tick 一次
+-- 实测把 2000 tick 的 --replay 从 3.5ms 拖到 318ms（90×），这里只要 ~20ms。
+local bit = require("bit")
+local tick_csum
+if o.replay then tick_csum = {} end
+local function csum(g)
+  local h = 2166136261
+  local function mi(v) h = bit.tobit(bit.bxor(h, bit.tobit(v)) * 16777619) end
+  local function mf(x) mi(math.floor(x * 4096 + 0.5)) end
+  mi(g.tick); mi(g.player.hp); mf(g.player.x); mf(g.player.y)
+  mi(g.resource); mi(g.wave); mi(g.bases.left); mi(g.bases.right)
+  mi(g.selected == json.null and -1 or g.selected)
+  mi(#g.units)
+  for i = 1, #g.units do
+    local u = g.units[i]
+    mi(u.id); mf(u.x); mf(u.y); mi(u.hp); mi(u.lane)
+  end
+  mi(g.over and 1 or 0)
+  return h
+end
+local function snap_tick()
+  if not tick_csum then return end
+  tick_csum[g.tick + 1] = csum(g)      -- tick 0 存 index 1，顺序与 tick 一一对应
+end
+
 local ev_sent = 0
 local function emit_trace()
   if not trace_f then return end
@@ -50,6 +77,7 @@ local function emit_trace()
   trace_f:write(json.encode({ tick = g.tick, sim_state = g:state(), sim_hash = g:hash(), ev = evs }), "\n")
 end
 emit_trace()   -- tick 0 初始态：trace 覆盖 0..N，渲染侧按 tick 下标直接取
+snap_tick()
 
 -- 解析步骤
 local steps = {}
@@ -83,12 +111,12 @@ local function run_steps()
     if cmd == "right" or cmd == "left" or cmd == "up" or cmd == "down" then
       local n = tonumber(st.arg) or 0
       g:key(cmd, true)
-      for _ = 1, n do g:step(); emit_trace() end
+      for _ = 1, n do g:step(); emit_trace(); snap_tick() end
       g:key(cmd, false)
       last_tick = g.tick
     elseif cmd == "wait" then
       local n = tonumber(st.arg) or 0
-      for _ = 1, n do g:step(); emit_trace() end
+      for _ = 1, n do g:step(); emit_trace(); snap_tick() end
       last_tick = g.tick
     elseif cmd == "pick" or cmd == "ult" or cmd == "whirl" then
       g:act(cmd)
@@ -103,7 +131,7 @@ local function run_steps()
           if d < 0.05 then return true end
           g:key("right", dx > 0); g:key("left", dx < 0)
           g:key("down", dy > 0); g:key("up", dy < 0)
-          g:step(); emit_trace(); last_tick = g.tick
+          g:step(); emit_trace(); snap_tick(); last_tick = g.tick
           return false
         end
         while not step_toward() and g.tick < 3600 do end
@@ -133,26 +161,78 @@ if o.plan_out ~= "" then
   f:write(json.encode(plan)); f:close()
 end
 
--- --replay：用同一份输入记录（g.log）重放，比 sim_hash
+-- --replay：用同一份输入记录（g.log）重放；**逐 tick 比校验和**（lockstep 的每回合 checksum）→
+-- 分歧能指到「第几个 tick、哪个字段」，不再只有一句末态 h1~=h2。
+local function first_diff(a, b, path)
+  path = path or ""
+  if type(a) ~= type(b) then return path ~= "" and path or "(type)" end
+  if type(a) ~= "table" then
+    if a ~= b then return path ~= "" and path or "(root)" end
+    return nil
+  end
+  local keys, seen = {}, {}
+  for k in pairs(a) do keys[#keys + 1] = k; seen[k] = true end
+  for k in pairs(b) do if not seen[k] then keys[#keys + 1] = k end end
+  table.sort(keys, function(x, y) return tostring(x) < tostring(y) end)
+  for _, k in ipairs(keys) do
+    local sub
+    if type(k) == "number" then sub = path .. "[" .. k .. "]"
+    elseif path == "" then sub = tostring(k)
+    else sub = path .. "." .. tostring(k) end
+    local d = first_diff(a[k], b[k], sub)
+    if d then return d end
+  end
+  return nil
+end
+
 if o.replay then
   local g2 = sim.new()
-  local i = 1
   local log = g.log
-  local function flush_until(t)
-    while g2.tick < t do g2:step() end
+  -- 坏输入夹具：SIM_BAD_REPLAY=1 把第一条按键记录的 d 翻一下（模拟「输入日志记错/丢了」）
+  if os.getenv("SIM_BAD_REPLAY") == "1" then
+    local copy = {}
+    for i, ev in ipairs(log) do
+      local e = { t = ev.t, k = ev.k, a = ev.a, d = ev.d }
+      if i == 1 and e.k then e.d = (e.d == 1) and 0 or 1 end
+      copy[i] = e
+    end
+    log = copy
+  end
+  local diverged = false
+  local function check_tick()
+    local idx = g2.tick + 1
+    if tick_csum[idx] == nil then return end   -- 主 run 没走到这个 tick（提前 quit）
+    local c2 = csum(g2)
+    if c2 ~= tick_csum[idx] then
+      -- 只在失败路径上重建「正确那一路」到该 tick，逐字段 diff 拿可归因的 field
+      local g3 = sim.new()
+      for _, ev in ipairs(g.log) do
+        while g3.tick < ev.t do g3:step() end
+        if g3.tick > g2.tick then break end
+        if ev.t > g2.tick then break end
+        if ev.k then g3:key(ev.k, ev.d == 1)
+        elseif ev.a then g3:act(ev.a) end
+      end
+      while g3.tick < g2.tick do g3:step() end
+      local st3, st2 = g3:state(), g2:state()
+      local where = first_diff(st3, st2) or "?"
+      io.stderr:write(string.format(
+        "REPLAY FAIL tick=%d field=%s csum1=%d csum2=%d h1=%s h2=%s\n",
+        g2.tick, where, tick_csum[idx], c2,
+        sha.sha256(json.encode(st3)), sha.sha256(json.encode(st2))))
+      diverged = true
+      os.exit(11)
+    end
   end
   for _, ev in ipairs(log) do
-    flush_until(ev.t)
+    while g2.tick < ev.t do g2:step(); check_tick() end
     if ev.k then g2:key(ev.k, ev.d == 1)
     elseif ev.a then g2:act(ev.a) end
   end
-  while g2.tick < g.tick do g2:step() end
-  local h1, h2 = g:hash(), g2:hash()
-  if h1 ~= h2 then
-    io.stderr:write(string.format("REPLAY FAIL h1=%s h2=%s\n", h1, h2))
-    os.exit(11)
+  while g2.tick < g.tick do g2:step(); check_tick() end
+  if not diverged then
+    io.stderr:write(string.format("REPLAY OK ticks=%d h=%s\n", g.tick, g:hash()))
   end
-  io.stderr:write(string.format("REPLAY OK %s\n", h1))
 end
 
 if o.json then
