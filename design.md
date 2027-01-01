@@ -1771,3 +1771,33 @@ agent 不该为了知道「我站哪、怪在哪」去解一段 JSON，直接把
   再在后面 `draw_text = function(tag)` 赋值（不是 `local function`）。
 
 **回归**：`selftest` 7/7 PASS；`tests/snapshot.lua` SNAP OK；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`。
+
+### 12.21 借 Craft/Artificer 的「校验器即门禁」：确定性静态审查 `tests/lint.lua`（2027-01-01）
+
+**借什么**：Craft 的卖点是「场景/行为/资源全 schema 校验，agent 写的数据才可靠」；Artificer 是
+「scripted verification，无 GUI 步骤」。我们的「确定性不可让」（AGENTS §0 铁律 4）一直是**靠约定守的**
+—— 约定会被忘。把「真值层禁止哪些写法」做成一条命令，agent 改完 sim 先跑它（毫秒级），
+比跑完整条门禁便宜。
+
+**改法**（`tests/lint.lua`，静态扫 `sim/game/*.lua`，一行 JSON + 固定退出码）：
+| 规则 | 级别 | 为什么 |
+|---|---|---|
+| `random`（`math.random*`） | **fail** | 真值层随机必须由 tick+seed 派生（同 seed → 同 sim_hash） |
+| `time`（`os.time/os.clock/os.date`） | **fail** | 时间不是输入，读它 = 每次跑不一样 |
+| `pairs-order`（`in pairs(`） | warn | Lua 遍历序不保证；要影响结果就得先排序或用 ipairs |
+| `global-write`（顶格 `x = ...`） | warn | 写全局会跨脚本串味 |
+
+- 行内豁免：`-- lint:allow <rule>`（理由写在注释里，只对那一行生效）——现有 2 处
+  `pairs(self.keys)`（encode 会把键排序，顺序无关）已显式豁免 → 现在 **`LINT PASS fails=0 warns=0`**。
+- 自证：`luajit tests/lint.lua --selftest` → 3 个坏样本（random/time/pairs）**全被抓** +
+  干净样本**不误报** → `LINT SELFTEST PASS`（判别器自身就是被测试对象，同 §5 夹具思路）。
+- 判据：`luajit tests/lint.lua --json` → `{"ok":true,"fails":0,"warns":0,"findings":[]}`，exit 0；
+  有 fail 时 exit 1（warn 不挡）。
+
+**坑（第一版就踩了）**：规则写成 `pairs%(` 会把 **`ipairs(` 一起匹配**（"ipairs" 里含 "pairs"）→
+127 条 warn 全在喊狼来了；改成 `in%s+pairs%s*(` 才对。同理 `^%s*[%w_%.]*%s*=` 把表构造器的字段
+（`tick = 0,`）也当全局赋值 → 必须**顶格**（`^[%a_][%w_]*%s*=[^=]`）。
+**教训**：判别器写完必须先跑自证 + 在自己仓库上跑一遍看噪声——只喊狼的 lint 会被无视。
+
+**回归**：`lint` PASS；`lint --selftest` PASS；`tests/snapshot.lua` SNAP OK；
+`tests/selftest.lua` 7/7 PASS；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（画面/哈希零变动）。

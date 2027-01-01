@@ -182,7 +182,8 @@ function M:snapshot()
                  kind = u.kind, hp = u.hp, max = u.max }
   end
   local keys = {}
-  for k, v in pairs(self.keys) do if v then keys[k] = true end end
+  -- 顺序无关（encode 会把键排序）→ 显式豁免 lint 的 pairs-order
+  for k, v in pairs(self.keys) do if v then keys[k] = true end end  -- lint:allow pairs-order
   return {
     schema_version = 1,
     tick = self.tick,
@@ -210,7 +211,7 @@ function M.restore(snap)
                  kind = u.kind, hp = u.hp, max = u.max }
   end
   local keys = {}
-  for k, v in pairs(snap.keys or {}) do if v then keys[k] = true end end
+  for k, v in pairs(snap.keys or {}) do if v then keys[k] = true end end  -- lint:allow pairs-order
   local pl, bs = snap.player or {}, snap.bases or {}
   return setmetatable({
     tick = snap.tick,
