@@ -1810,8 +1810,14 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 
 **改法**（只在 `platform/linuxbsd/godot_linuxbsd.cpp` 的 `main()` 最前面加一个 re-exec）：
 - 判据 3 条同时成立才动手：**没有** `DISPLAY`/`WAYLAND_DISPLAY`、**不是** `--headless`、op 需要像素
-  （`--agent-op shot|play|movie|caps`，或显式 `--write-movie`）。`sim|diff|about|thumbs` 与 `--headless`
+  （`--agent-op shot|play|movie|caps`，或显式 `--write-movie`，**或环境里有 `TRACE`**——那是项目的
+  投影跑：`tests/gate.lua` / `tests/play.lua` / `tests/movie.lua` / 引擎 `--agent-op` fall-through
+  都靠 `TRACE/PLAN/OUT` 认人，它要渲染+截图）。`sim|diff|about|thumbs` 与 `--headless`
   **一律不动**（dummy 渲染器，本来就不要像素）。
+  **第二刀（同一文件，2027-01-01 补）**：只按 op 判会漏掉「项目自己起的投影跑」——
+  `env -u DISPLAY luajit tests/gate.lua --name demo2` 当时红在 log 层（`X11 Display is not available`
+  → `Can't connect to a Wayland display`）。加上 `getenv("TRACE")` 这条判据后：整条门禁、
+  7 个 selftest 夹具、`tests/play.lua`、`tests/movie.lua` 在**没有任何 DISPLAY 的机器上全部跑通**。
 - 做的是 `execvp("xvfb-run", {"xvfb-run","-a", <自己>, <原样 argv…>})`；用环境变量
   `ISO_XVFB_WRAPPED=1` 防递归；`/usr/bin/xvfb-run` 不存在就原样继续（让原来的错误路径说话）。
 - 补丁存档 `~/iso_gen/godot/patches/0003-auto-xvfb.patch`；增量编 12.8s
@@ -1825,6 +1831,9 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 | `env -u DISPLAY -u WAYLAND_DISPLAY godot --headless --path godot --agent-op about` | rc=0，`AGENT_ABOUT {…}`（不走 xvfb） |
 | `--headless --write-movie <dir>/frame.png --quit-after 10` | 不崩（`MovieWriter: headless display has no viewport texture - frame capture skipped` 一次），**目录必须已存在** |
 | `luajit tests/gate.lua --name demo2` | `ok=true ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`（真 DISPLAY 路径没变） |
+| **`env -u DISPLAY -u WAYLAND_DISPLAY luajit tests/gate.lua --name demo2`** | **`ok=true ssim=1.0000 phash_hd=0`（加 TRACE 判据前是 `log` 层红）** |
+| 同上 `luajit tests/selftest.lua` | **7/7 全红在预期层（PASS）** |
+| 同上 `tests/play.lua "wait:60" out/x` / `tests/movie.lua "wait:10" out/y 6` | 有 trace/plan/log；movie 出 11 帧 + `thumbs.png`（3×2） |
 
 **诚实**：这不是 offscreen Vulkan（那要写一个不建窗口的 DisplayServer，还没做）。它补的是
 「**引擎自己能起显示**」这条：一台没有 X 的机器上 `godot --agent-op shot` 直接可用。
