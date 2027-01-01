@@ -19,7 +19,7 @@
 4. **确定性不可让**：任何优化都必须让「同脚本 → 同画面 / 同 `sim_hash`」。判据是门禁：
    `luajit tests/gate.lua --script "<script>" --name demo2` → `ok=true`，
    `ssim=0.9924 phash_hd=0 roi_hud=1.0000 roi_board=0.9914`（这是改前的基准值，改了必须还是它）。
-5. **改完必跑**：`luajit tests/selftest.lua`（7 夹具）+ 上面的 gate。
+5. **改完必跑**：`luajit tests/lint.lua`（确定性静态审查，毫秒级）+ `luajit tests/selftest.lua`（7 夹具）+ 上面的 gate。
    只改 Lua/文档不算「改 C」（改 `~/iso_gen/godot/...` 里的 module 才要增量编 12s）。
 6. **不知道引擎 API / 要查引擎源码 → 先读 `GODOT_ARCH.md`，用 `lens` 命令查**，
    **不许用传统的 `grep` / `read` 去翻 `~/iso_gen/godot/godot-4.8-stable` 的源码**（见 §5.0）。
@@ -141,6 +141,9 @@ lens{ action="context",path=ROOT, query="Object::set", depth=2 }     -- 调用�
 
 # 门禁（画面/确定性）
 luajit tests/gate.lua --script "right:60;pick;wait:60;ult;whirl;wait:120;pick;ult;wait:120" --name demo2
+luajit tests/lint.lua            # 确定性静态审查（真值层禁 random/time；改 sim 先跑这个，毫秒级）
+luajit tests/lint.lua --selftest # lint 判别器自证（3 坏样本全抓 + 干净不误报）
+luajit tests/snapshot.lua        # 快照/恢复判据（SNAP OK：恢复后逐 tick sim_hash 全等）
 luajit tests/selftest.lua            # 7 个坏输入夹具
 luajit tests/caps.lua                # 27 项引擎能力探针（要有 DISPLAY）
 
