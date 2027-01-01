@@ -400,7 +400,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F1** | **逐 tick 状态吐出**：内置 `dbg_state` 钩子，每 tick 序列化实体状态（canonical JSON + hash） | 现在 `sim_state` 在 Lua、`render_diag` 在 GDScript，两边得靠 trace/plan 文件配对，配错就是「对齐失败」 | 引擎直接吐 `state.jsonl`，外部零配对（✅ 2027-01-01 `--agent-state`，见 §12.1） |
 | **F2** | **输入脚本化**：`--script "right:60;ult;wait:120"` 由引擎解析，注入语义输入而非真实设备事件 | 现在词表解析在 `tests/gate.lua`，换项目就得重写一份 | 引擎内置词表 + 可扩展动作注册（✅ 2027-01-01 `--agent-script` → `gs.agent_script()`，见 §12.1） |
 | **F3** | **回放/轨迹**：`--replay trace.jsonl` 逐帧重放 + 循环播放，录像可换视角 | 现在回放要重启进程重跑脚本，迭代慢 | 一条命令回放任意 tick 区间（✅ 2027-01-01 `--agent-replay/--agent-range/--agent-loop`，见 §12.1） |
-| **F4** | **失败归因**：失败时直接报「哪一层的哪个不变量」+ 退出码（沿用 §5 的 10–18 字典） | 归因现在在 `tests/gate.lua`，是外部脚本；引擎自带才能在引擎内部定位 | 坏输入夹具全红且分层正确（✅ 2027-01-01 第一片：Lua 错误 → `AGENT_FAIL` 行 + exit 16，见 §12.1） |
+| **F4** | **失败归因**：失败时直接报「哪一层的哪个不变量」+ 退出码（沿用 §5 的 10–18 字典） | 归因现在在 `tests/gate.lua`，是外部脚本；引擎自带才能在引擎内部定位 | 坏输入夹具全红且分层正确（✅ 2027-01-01 两片：Lua 错误 → `AGENT_FAIL` 行 + exit 16；`gs.agent_fail` 归因通道 + 字典在引擎侧，见 §12.1） |
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
 | **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
@@ -475,6 +475,24 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   - 反例（换个词表但沿用 golden 名 demo2）→ `{"ok":false,"failed_gate":"visual","exit_code":18,…}`
     且符号/退出码一致（失败直接归因到层）。
 - 回归：`tests/caps.lua` → pass=25 fail=0 na=2。
+
+**F4 第二片（2027-01-01）：`gs.agent_fail(gate, note)` —— 归因字典与通道移到引擎，判据仍归项目**
+- 分工：**退出码字典（10–18 / 124 / 139）和 `AGENT_FAIL` 行格式归引擎**；「哪一层红了、note 写什么」
+  仍是项目的判据（`tests/gate.lua` 八层检查一字未改）。
+- 实现：`lua_bridge.cpp` 加 `agent_exit_dict[]` + `agent_gate_exit_code()`，暴露两个 Lua 函数：
+  - `gs.agent_fail(gate, note)` → 打一行
+    `AGENT_FAIL {"gate":"visual","exit_code":18,"note":"SSIM=0.9300 < 0.98 (golden=demo2)"}`
+    + `fflush`，**返回**退出码（不自己退出——调用方还要先打自己的三元组行）；
+  - `gs.agent_exit_code(gate)` → 查字典（不认识 → 1）。
+  `tests/gate.lua` 收尾处：三元组 JSON 打完之后，`if not ok and gs and gs.agent_fail then`
+  走引擎通道，并用返回的码覆盖本地 `EXIT` 查表。
+- 回退纪律还在：纯 `luajit tests/gate.lua` 下没有 `gs`，那条 if 不成立，行为与改前**逐字节相同**。
+- 判据（实测，`--agent-gate` 跑在引擎里）：
+  - 正例 → rc=0，**0 行** `AGENT_FAIL`，三元组 `"ok":true`
+  - 反例（换词表沿用 golden 名 demo2）→ rc=18，一行
+    `AGENT_FAIL {"gate":"visual","exit_code":18,"note":"SSIM=0.9300 < 0.98 (golden=demo2)"}`
+    与三元组里的 `failed_gate`/`exit_code` 一致
+  - 纯 luajit：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（不变）
 
 **F4 第一片（2027-01-01）：Lua 运行/编译错误 → 引擎自己报「哪一层 + 退出码」**
 - 症状（改前）：`lua: … error running …` 只是一行 `ERR_PRINT`，进程**照样 exit 0**；归因全靠外部

@@ -539,4 +539,10 @@ local res = {
   log_truncated = truncated,
 }
 print(json.encode(res))
+-- F4：跑在引擎里（--agent-gate）时，把归因也走引擎的通道（一行 AGENT_FAIL + §5 退出码），
+-- 字典归引擎、判据仍归这里。纯 luajit 下没有 gs，走不着也无所谓（EXIT 表已在本地）。
+if not ok and gs and gs.agent_fail then
+  local code = gs.agent_fail(failed_gate, res.note or "")
+  if type(code) == "number" and code > 0 then exit_code = code end
+end
 os.exit(exit_code)
