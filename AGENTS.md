@@ -306,10 +306,11 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 **lite 工具**：`iso_game{action="asset"|"slice"|"assetcheck"}` 是同一件事的 lite 入口（一行 JSON 返回）。
 
 **路线② 多视角假转身（已落地，design.md §12.15.16）**：单图深度横移（路线①）上限低已放弃；
-改成出 3 个视角的 16 帧表（侧面/3-4正面/正面，`test/asset.lua gen` 换视角句、同 `--ref`）→
-`install --dest godot/assets/knight_walk16_34|_front` → `godot/main.lua` 里 `ISO_TURN=1` 启（默认关，
-门禁画面不变）按 `TURN_PLAN[tick/4%36]` 切 `(view-1)*16+fr`，切换帧 `scale.x` 挤压当过渡。
-探针 `godot/tests/turn_probe.lua`（出 `turn.gif`/`thumbs.png`）。
+改成出 **5 档视角**的 16 帧表（0°/22°/34°/67°/90°，`tests/asset.lua gen` 换视角句、同 `--ref`）→
+`install --dest godot/assets/knight_walk16_22|_34|_67|_front` → `godot/main.lua` 里 `ISO_TURN=1` 启（默认关，
+门禁画面不变）按 `TURN_PLAN={1,2,3,4,5,4,3,2}`（每档 32 tick）切 `(view-1)*16 + tick/8%16`。
+**不要用 scale.x 挤压当过渡（用户实测「很假、人物变形」）；过渡只能靠视角档位密 + 腿相位同源全局 tick。**
+探针 `godot/tests/turn_probe.lua`（默认 5 档，出 `turn5.gif`/`views_strip.png`）。
 
 ### 9.1 第二条线：骨骼 cutout（关键帧 → 任意动作，探针已跑通 16 tick 挥剑）
 

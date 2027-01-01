@@ -52,9 +52,9 @@ atk_tex = {}
 -- 帧号 = (view-1)*16 + fr。**默认关**（ISO_TURN=1 才开）→ 门禁画面逐字节不变。
 -- view 是 tick 的纯函数（确定性，不读 delta/随机），和视差路线同一套纪律。
 turn_views = 1
-TURN_PLAN = {
-  1,1,1,1,1,1,1,1, 1,1,2,2, 2,2,2,2,2,2,2,2, 2,2,3,3, 3,3,3,3,3,3,3,3, 3,3,1,1,
-}
+-- 5 档视角（0°/22°/34°/67°/90°）+ 每档停 32 tick 来回转。**不用 scale.x 挤压当过渡**
+-- （实测很假：角色被压扁变形）；腿的相位用全局 tick/8，切档瞬间不跳拍。
+TURN_PLAN = { 1,2,3,4,5,4,3,2 }
 atk_frames = nil
 atk_loaded = 0
 slash_spr = nil
@@ -545,10 +545,10 @@ function sync_view()
 	--    （值没变就不进批量列表：脏值缓存 + gs.bulk 合并跨桥调用）
 	bp_n, bf_n, bh_n, bs_n, by_n = 0, 0, 0, 0, 0
 	local ntex = math.max(1, #tex)
-	local nfr = turn_views == 3 and 16 or ntex
+	local nfr = turn_views > 1 and 16 or ntex
 	local fr = math.floor(tick / 8) % nfr
-	if turn_views == 3 then
-		local v = TURN_PLAN[(math.floor(tick / 4) % #TURN_PLAN) + 1]
+	if turn_views > 1 then
+		local v = TURN_PLAN[(math.floor(tick / 32) % #TURN_PLAN) + 1]
 		fr = (v - 1) * 16 + fr
 	end
 	for i = 1, #units do
@@ -1001,12 +1001,13 @@ function _ready()
 		walk_frames_src = "knight_walk16"
 	end
 	if os.getenv("ISO_TURN") == "1" then
-		-- 路线② 多视角：侧面(已加载的 16 帧) → 3/4 正面 → 正面，各 16 帧顺排进同一个表
-		local n34 = load_frames("res://assets/knight_walk16_34/knt34_%d.png", 16)
-		local nfr = load_frames("res://assets/knight_walk16_front/kntfr_%d.png", 16)
-		if n34 == 16 and nfr == 16 then
-			turn_views = 3
-		end
+		-- 路线② 多视角：0°(已加载) → 22° → 34° → 67° → 90°，各 16 帧顺排进同一个表
+		local got, break_views = 1, false
+		if load_frames("res://assets/knight_walk16_22/knt22_%d.png", 16) == 16 then got = got + 1 else break_views = true end
+		if not break_views and load_frames("res://assets/knight_walk16_34/knt34_%d.png", 16) == 16 then got = got + 1 else break_views = true end
+		if not break_views and load_frames("res://assets/knight_walk16_67/knt67_%d.png", 16) == 16 then got = got + 1 else break_views = true end
+		if not break_views and load_frames("res://assets/knight_walk16_front/kntfr_%d.png", 16) == 16 then got = got + 1 else break_views = true end
+		if not break_views and got == 5 then turn_views = 5 end
 	end
 	frames_res = _make_frames()
 
@@ -1054,6 +1055,6 @@ function _ready()
 	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s parallax=%s turn=%s",
 		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src),
 		parallax_on and ("on/" .. depth_grid .. "x" .. depth_grid) or "off",
-		turn_views == 3 and "multi3" or "off"))
+		turn_views > 1 and ("multi" .. turn_views) or "off"))
 	print("[boot] total=" .. tostring(math.floor((os.clock()-_b0)*1000)) .. "ms")
 end

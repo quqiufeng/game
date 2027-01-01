@@ -1352,3 +1352,16 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 **实测数字**：`ISO_TURN=1` 起游戏 → `sprites=48 turn=multi3`；同一 tick 三视角画面确实不同（bbox 宽 170→114 px）。
 **判据/边界**：多视角 = 3 档（侧/3-4/正）够用；要「左转」就再出一组朝左（或 `flip_h`，但那会把蓝羽饰翻到反侧）；
 每个视角都是**独立 16 帧行走循环**，动作相位靠 `fr` 同源（都是 `tick/8 % 16`）对齐不会错拍。
+
+**修正（同日，用户反馈「很假 转的时候人物都变型了」）**：
+`scale.x` 挤压过渡（1.0→0.66→1.0）**必须废掉** —— 挤压在像素风上就是「角色被压扁变形」，
+眼睛一下就看出是假动作。改成**多档视角 + 无挤压**：
+- 视角从 3 档加到 **5 档（0°/22°/34°/67°/90°）**，22 与 67 两档各多出一次 `asset.lua gen`
+  （同 `--ref`，只改视角句：`out/mv_prompt_22.txt` / `out/mv_prompt_67.txt`；门禁 PASS：
+  `opaque_med=51.1% motion=16.43` / `51.4% motion=19.92`），入库 `godot/assets/knight_walk16_22|_67/`。
+- 过渡 = **档位足够密**：每档停 32 tick（`TURN_PLAN = {1,2,3,4,5,4,3,2}` 来回转），
+  腿的相位用**全局 `tick/8 % 16`**（不按档重置）→ 切档瞬间不跳拍、不变形。
+- 探针 `turn_probe.lua` 改成读 5 档（默认），`TURN_DIRS/TURN_PRES` 可覆盖；`TURN_N=40 TURN_HOLD=8`。
+- 产物 `out/turn_probe5/{t0..39.png, turn5.gif, views_strip.png}`（5 档一帧并排对比）。
+- 门禁仍不变：`gate --name demo2` → `ok=true ssim=0.9986 phash_hd=0`；`ISO_TURN=1` → `sprites=80 turn=multi5`。
+
