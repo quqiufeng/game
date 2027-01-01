@@ -1660,3 +1660,20 @@ sheet 16 帧是标准走路循环（`out/walk_kn/asset_knwalk/sheet.png`，侧�
   `_ready` 抛错 → `AGENT_FAIL gate=log exit=16`，之后 `_process` 每帧 index nil）。
 - 调试 print 插在 `local fr_use = fr` 之后、`if last.turning` **之前**会打印出走路帧号（看着像「帧没变」），
   要放在那段 if 之后再印。
+
+### 12.17 引擎 fork 源码备份（2027-01-01）
+
+`~/iso_gen/godot/godot-4.8-stable`（本项目 fork 的引擎源码）**不是 git 仓库** → 引擎侧的 C++ 改动
+（`modules/luajit/`、`main/main.cpp`）此前一直只在本地。现做一份干净的源码包随 game 仓库入库：
+
+- **文件**：`backup/godot-4.8-stable-fork-src-20270101.tar.zst`（**35.9MB**，sha256 同目录 `.sha256`）
+- **打包**：`tar --exclude=bin --exclude='*.gen.cpp' --exclude='*.gen.h' --exclude=doc/translations -C . godot-4.8-stable PACK_INFO.txt | zstd -19`
+  - 排掉 `bin/`（构建产物 914MB + 二进制 155MB）、`*.gen.cpp/*.gen.h`（scons 会重新生成：
+    `doc_translations.gen.cpp` 126MB、`icudata.gen.h` 17MB）、`doc/translations/*.po`
+  - **保留** thirdparty、doc/classes → 拿回来就能重建（含 `PACK_INFO.txt`：基座版本/改动清单/重建命令/验收判据）
+- **解包**：`zstd -dc backup/godot-4.8-stable-fork-src-20270101.tar.zst | tar -x -C ~/iso_gen/godot/`
+- **大小对照**（实测，tar 从父目录打、exclude 用相对名）：全量除 bin 144MB(gz) / 再除生成物 85MB /
+  再除 doc 51MB / 再除 thirdparty 26MB / zstd -19 后 35.9MB（本包）；只我们的改动 76KB。
+- **为什么放仓库**：fork 的改动此前无法随 push 上 GitHub；35.9MB < GitHub 单文件 50MB 警告线。
+- **坑**：`.gitignore` 里有 `*.tar.gz`（会被忽略，要 `git add -f`）——本包用 `.tar.zst` 不受影响；
+  tar 的 `--exclude` 要写相对名（`bin`），写 `./godot-4.8-stable/bin` 不生效（第一次打包就这么错了，见 §12.1 第五刀附近）。
