@@ -404,7 +404,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
 | **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
-| **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 `--agent-gate` + `--agent-op sim/diff/play/shot`，见 §12.1；`movie/caps` 仍在 iso_game 里） |
+| **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 `--agent-gate` + `--agent-op sim|diff|play|shot|movie|thumbs|caps`，全部进引擎，见 §12.1） |
 
 **不做的**：把玩法规则挪进引擎（GDScript 不写规则这条是对的，别为了省一层就破坏）；
 用引擎物理/导航当玩法真值（破坏确定性）；导出打包（是另一个问题，别混进来）。
@@ -427,6 +427,21 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   cpp_compiler_launcher=ccache progress=no`。**改完 C 必须重编**（编的是 bin/ 下那个 162MB 的二进制）。
 - 说明：headless 下渲染器是 dummy，本来就没有可截的画面 —— 这一片的目标是「不崩、不吞错」，
   要真出帧仍然得用有显示的驱动；下一步若要 headless 真出帧得走 offscreen Vulkan（尚未做）。
+
+**F8 第三片（2027-01-01）：`--agent-op movie|thumbs|caps` —— F8 的全部子命令进引擎，iso_game 只剩壳**
+- `movie`：同 shot/play 的路子（VM 里跑 sim 写 trace/plan → set env），额外
+  `Engine::set_write_movie_path(outdir+"/frame.png")` + 自己 `MovieWriter::find_writer_for_file`
+  → 正常启动时 `movie_writer->begin()` 就会录。判据：`xvfb-run … --agent-op movie --agent-script "wait:20"`
+  → rc=0，outdir 里 61 帧 `frame*.png` + trace/plan。
+- `thumbs`：内嵌 VM 跑项目的 `godot/tests/thumbs.lua`（`run_agent_scenetree`：`self.quit` 壳 + `_initialize`）。
+  没有命令行 user args → 用环境变量 `AGENT_THUMBS_DIR/AGENT_THUMBS_N` 兜底（thumbs.lua 加了三行）。
+  判据：`--headless --agent-op thumbs --agent-out <movie dir>` → `THUMBS OK … frames=61 picked=12 grid=1280x540`。
+- `caps`：`agent_op == "caps"` 时把 `script` 设成 `res://tests/caps.lua`（引擎按普通 `--script` 路径跑探针）。
+  **坑（顺序）**：这行必须在 `main_scene` 解析**之前**（`Main::start` 里 `if (script.is_empty() && game_path.is_empty())`），
+  否则 `game_path` 也被填上 → 游戏场景和探针**都**启动，日志冒出游戏自己的 `ERROR: TRACE 未设置`。
+  判据：真显示 `godot --path godot --agent-op caps` → rc=0 `CAPS PASS pass=25 fail=0 na=2`。
+- **xvfb 下 caps 是 23/2**（`tween` / `physics_characterbody2d` 挂）—— `luajit tests/caps.lua` 包 xvfb 也**同样 23/2**，
+  所以是显示环境的事，不是这一刀引入的；测 caps 用真 DISPLAY。
 
 **F8 第二片（2027-01-01）：`--agent-op <sim|diff|play|shot>` —— 一个进程里跑完 L0+投影**
 - 复用 `--agent-script` / `--agent-out`，新增 `--agent-a` / `--agent-b`（diff 的两张图）。

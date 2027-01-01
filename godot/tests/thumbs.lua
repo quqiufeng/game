@@ -10,6 +10,13 @@ end
 
 function _initialize()
 	local a = OS.get_cmdline_user_args()
+	-- 引擎侧 `--agent-op thumbs` 走内嵌 VM（没有命令行 user args）→ 用环境变量兜底
+	if #a < 1 then
+		local d = OS.get_environment("AGENT_THUMBS_DIR")
+		if d ~= "" then
+			a = { d, OS.get_environment("AGENT_THUMBS_N") }
+		end
+	end
 	if #a < 1 then
 		print("THUMBS_ERR 用法: -- <dir> <n> [out.png]")
 		self.quit(2)
