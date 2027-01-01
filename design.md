@@ -1812,7 +1812,8 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 - 判据 3 条同时成立才动手：**没有** `DISPLAY`/`WAYLAND_DISPLAY`、**不是** `--headless`、op 需要像素
   （`--agent-op shot|play|movie|caps`，或显式 `--write-movie`，**或环境里有 `TRACE`**——那是项目的
   投影跑：`tests/gate.lua` / `tests/play.lua` / `tests/movie.lua` / 引擎 `--agent-op` fall-through
-  都靠 `TRACE/PLAN/OUT` 认人，它要渲染+截图）。`sim|diff|about|thumbs` 与 `--headless`
+  都靠 `TRACE/PLAN/OUT` 认人，它要渲染+截图；**或环境里有 `ISO_LIVE`**——互动模式
+  `tests/live.lua` 要截图，同样认这个环境变量）。`sim|diff|about|thumbs` 与 `--headless`
   **一律不动**（dummy 渲染器，本来就不要像素）。
   **第二刀（同一文件，2027-01-01 补）**：只按 op 判会漏掉「项目自己起的投影跑」——
   `env -u DISPLAY luajit tests/gate.lua --name demo2` 当时红在 log 层（`X11 Display is not available`
@@ -1834,6 +1835,7 @@ display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `
 | **`env -u DISPLAY -u WAYLAND_DISPLAY luajit tests/gate.lua --name demo2`** | **`ok=true ssim=1.0000 phash_hd=0`（加 TRACE 判据前是 `log` 层红）** |
 | 同上 `luajit tests/selftest.lua` | **7/7 全红在预期层（PASS）** |
 | 同上 `tests/play.lua "wait:60" out/x` / `tests/movie.lua "wait:10" out/y 6` | 有 trace/plan/log；movie 出 11 帧 + `thumbs.png`（3×2） |
+| 同上 `luajit tests/live.lua out/live` | **`ok=true`**，`hash == replay_hash`（`9dcafaa3…`），`shot=true`，tick=278 |
 
 **诚实**：这不是 offscreen Vulkan（那要写一个不建窗口的 DisplayServer，还没做）。它补的是
 「**引擎自己能起显示**」这条：一台没有 X 的机器上 `godot --agent-op shot` 直接可用。
