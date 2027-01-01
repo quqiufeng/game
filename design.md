@@ -401,7 +401,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F2** | **输入脚本化**：`--script "right:60;ult;wait:120"` 由引擎解析，注入语义输入而非真实设备事件 | 现在词表解析在 `tests/gate.lua`，换项目就得重写一份 | 引擎内置词表 + 可扩展动作注册 |
 | **F3** | **回放/轨迹**：`--replay trace.jsonl` 逐帧重放 + 循环播放，录像可换视角 | 现在回放要重启进程重跑脚本，迭代慢 | 一条命令回放任意 tick 区间 |
 | **F4** | **失败归因**：失败时直接报「哪一层的哪个不变量」+ 退出码（沿用 §5 的 10–18 字典） | 归因现在在 `tests/gate.lua`，是外部脚本；引擎自带才能在引擎内部定位 | 坏输入夹具（`swallow_log`/`freeze`/`coord`/…）全红且分层正确 |
-| **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩 |
+| **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
 | **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
 | **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}` |
@@ -411,6 +411,22 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 
 **保留的底牌**（分叉后直接搬，别重写）：Lua 真值/引擎投影分离、八层门禁归因、`caps.lua` 27 项探针、
 `render_diag` 契约、素材链（§10）——它们已经验过了，分叉只是把地基换掉，上层照用。
+
+**F5 第一片（2027-01-01，已修）：`--write-movie` + `--headless` 必崩 signal 11**
+- 根因：`servers/movie_writer/movie_writer.cpp` `MovieWriter::add_frame()` 取
+  `viewport_get_texture(viewport_find_from_screen_attachment(MAIN_WINDOW_ID))` → headless（dummy 渲染器）
+  没有屏幕附着视口 → RID 是空的 → `texture_2d_get()` 返回 null Image → 下一行 `vp_tex->get_size()` 直接段错误。
+- 修法（补丁 `~/iso_gen/godot/patches/0002-movie-headless-guard.patch`，只改这一个文件）：
+  `main_vp_texture.is_null()` 与 `vp_tex.is_null()` 两处早退 + `WARN_PRINT` 一次（「headless display has
+  no viewport texture - frame capture skipped」），不写帧但不崩。
+- 判据：`godot --headless --path godot --fixed-fps 60 --write-movie <p>.png --quit-after 30` → **rc=0**
+  （原来 134/139 core dump），日志里那一条 WARNING 之后引擎正常跑完整局；**带显示的正常录像不受影响**
+  （`luajit tests/movie.lua …` → `THUMBS OK frames=31`），`gate --name demo2` → ok=true ssim=1.0000。
+- 增量编（13~19s）：`cd ~/iso_gen/godot/godot-4.8-stable && ~/iso_gen/godot/.venv-scons/bin/scons -j6
+  platform=linuxbsd target=editor debug_symbols=no linker=mold accesskit=no c_compiler_launcher=ccache
+  cpp_compiler_launcher=ccache progress=no`。**改完 C 必须重编**（编的是 bin/ 下那个 162MB 的二进制）。
+- 说明：headless 下渲染器是 dummy，本来就没有可截的画面 —— 这一片的目标是「不崩、不吞错」，
+  要真出帧仍然得用有显示的驱动；下一步若要 headless 真出帧得走 offscreen Vulkan（尚未做）。
 
 ### 12.1 已动手：引擎侧三个 `--agent-*` 开关（F6 第一片 + F0/F1 各一片，2026-12-31 实测通过）
 
