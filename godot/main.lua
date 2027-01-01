@@ -24,9 +24,12 @@ local SPR_W, SPR_H = 32.0, 53.0
 -- 走路素材缩放要按「角色可见高度」算（不是 cell 高度，cell 会带留白）：
 --   old knight_walk16: cell 96x160, 角色 bbox 高 142 → scale=SPR_H/160 → 屏幕身高 47px
 --   new knwalkgif16  : cell 154x232, 角色 bbox 高 167 → 要同样 47px → scale = 47/167
-local WALK_VIS_H = 47.0      -- 目标：角色在屏幕上的可见身高（px）
+local WALK_VIS_H = 96.0      -- 目标：角色在屏幕上的可见身高（px）——地图上的车轮/石头是按大角色画的，47px 太小
 local WALK_BBOX_H = 167.0    -- knwalkgif16 的角色 bbox 高（manifest/实测）
 local WALK_SCALE = WALK_VIS_H / WALK_BBOX_H
+-- 脚底锚点：bbox 底边在 cell 里离中心 87px（232/2=116 → 203-116），乘 scale 后要从 sprite 中心往下落
+local WALK_FEET_DY = 87.0
+local UNIT_FEET_Y = -5.0     -- 脚底相对单位根节点的位置（血条在 -4，脚底就踩这儿）
 local FLASH_TICKS, SHAKE_TICKS, ZOOM_TICKS, FADE_TICKS = 6, 10, 14, 15
 local TAU = math.pi * 2
 local FLASH_SHADER = "shader_type canvas_item;\nuniform float flash : hint_range(0.0, 1.0) = 0.0;\nvoid fragment() {\n\tvec4 c = texture(TEXTURE, UV);\n\tc.rgb = mix(c.rgb, vec3(1.0, 0.96, 0.86), flash);\n\tCOLOR = c * COLOR;\n}\n"
@@ -332,7 +335,8 @@ function _build_scene()
 		bg_spr.texture = map_tex
 		bg_spr.centered = true
 		bg_spr.position = gs.Vector2(320, 180)
-		bg_spr.scale = gs.Vector2(640.0 / 1152.0, 360.0 / 864.0)
+		-- 地图已裁成 16:9（1152x648）→ **等比** 缩放（原来 640/1152 × 360/864 把图压扁 25%）
+		bg_spr.scale = gs.Vector2(640.0 / 1152.0, 640.0 / 1152.0)
 		bg_spr.z_index = -1
 		self.add_child(bg_spr)
 	end
@@ -363,7 +367,8 @@ function _build_scene()
 		slash_spr.sprite_frames = atk_frames
 		slash_spr.centered = true
 		slash_spr.position = gs.Vector2(-999, -999)
-		slash_spr.scale = gs.Vector2(SPR_H / 160.0, SPR_H / 160.0)   -- 挥剑素材仍是老的 96x160 cell，缩放别跟着走路素材变
+		local sscale = WALK_VIS_H / 142.0   -- 挥剑素材 cell 96x160、角色 bbox 高 142 → 和走路角色同高
+		slash_spr.scale = gs.Vector2(sscale, sscale)
 		slash_spr.play("default")
 		slash_spr.pause()
 		slash_spr.visible = false
@@ -493,8 +498,8 @@ function _get_unit_node(id)
 	local spr = gs.new("AnimatedSprite2D")
 	spr.sprite_frames = frames_res
 	spr.centered = true
-	spr.position = gs.Vector2(0, -29.5)
 	spr.scale = gs.Vector2(WALK_SCALE, WALK_SCALE)
+	spr.position = gs.Vector2(0, UNIT_FEET_Y - WALK_FEET_DY * WALK_SCALE)
 	local mat = gs.new("ShaderMaterial")
 	mat.shader = flash_shader
 	mat.set_shader_parameter("flash", 0.0)
@@ -1030,13 +1035,13 @@ function _ready()
 		ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16)
 		if ngot > 0 then
 			walk_frames_src = "knight_walk16"
-			WALK_SCALE = SPR_H / 160.0   -- 老素材 cell 96x160（角色 bbox 142 → 47px）
+			WALK_SCALE = WALK_VIS_H / 142.0   -- 老素材 cell 96x160，角色 bbox 高 142
 		end
 	end
 	if ngot == 0 then
 		ngot = load_frames("res://assets/knight_walk_%d.png", 4)
 		walk_frames_src = "legacy4"
-		WALK_SCALE = SPR_H / 160.0
+		WALK_SCALE = WALK_VIS_H / 142.0
 	elseif walk_frames_src == "?" then
 		walk_frames_src = "knwalkgif16"
 	end
