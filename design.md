@@ -1801,3 +1801,33 @@ agent 不该为了知道「我站哪、怪在哪」去解一段 JSON，直接把
 
 **回归**：`lint` PASS；`lint --selftest` PASS；`tests/snapshot.lua` SNAP OK；
 `tests/selftest.lua` 7/7 PASS；`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`（画面/哈希零变动）。
+
+### 12.22 补齐「无显示」洞：引擎自己找 xvfb（`platform/linuxbsd/godot_linuxbsd.cpp`，2027-01-01）
+
+**洞是什么**：`--agent-op shot/play/movie/caps` 和 `--write-movie` 要真像素 → 要显示驱动。
+机器上没有 `DISPLAY`/`WAYLAND_DISPLAY` 时引擎直接 `ERR_PRINT("Unable to create DisplayServer, all
+display drivers failed")` + 退出码 2；之前的答案是「调用方记得 `xvfb-run -a`」。**无人值守不该靠记**。
+
+**改法**（只在 `platform/linuxbsd/godot_linuxbsd.cpp` 的 `main()` 最前面加一个 re-exec）：
+- 判据 3 条同时成立才动手：**没有** `DISPLAY`/`WAYLAND_DISPLAY`、**不是** `--headless`、op 需要像素
+  （`--agent-op shot|play|movie|caps`，或显式 `--write-movie`）。`sim|diff|about|thumbs` 与 `--headless`
+  **一律不动**（dummy 渲染器，本来就不要像素）。
+- 做的是 `execvp("xvfb-run", {"xvfb-run","-a", <自己>, <原样 argv…>})`；用环境变量
+  `ISO_XVFB_WRAPPED=1` 防递归；`/usr/bin/xvfb-run` 不存在就原样继续（让原来的错误路径说话）。
+- 补丁存档 `~/iso_gen/godot/patches/0003-auto-xvfb.patch`；增量编 12.8s
+  （scons -j6 …，只重编那一个 .cpp + 链接）。
+
+**判据（实测）**：
+| 命令 | 结果 |
+|---|---|
+| `env -u DISPLAY -u WAYLAND_DISPLAY godot --path godot --agent-op shot --agent-script "wait:20" --agent-out DIR` | **rc=0**，`a.png` 333KB、`trace.jsonl`、`plan.json`（改前 rc=2，只有报错没有图） |
+| 同上 `--agent-op movie --agent-script "wait:10"` | **rc=0**，64 个 `frame*.png` |
+| `env -u DISPLAY -u WAYLAND_DISPLAY godot --headless --path godot --agent-op about` | rc=0，`AGENT_ABOUT {…}`（不走 xvfb） |
+| `--headless --write-movie <dir>/frame.png --quit-after 10` | 不崩（`MovieWriter: headless display has no viewport texture - frame capture skipped` 一次），**目录必须已存在** |
+| `luajit tests/gate.lua --name demo2` | `ok=true ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`（真 DISPLAY 路径没变） |
+
+**诚实**：这不是 offscreen Vulkan（那要写一个不建窗口的 DisplayServer，还没做）。它补的是
+「**引擎自己能起显示**」这条：一台没有 X 的机器上 `godot --agent-op shot` 直接可用。
+**顺手发现的另一个洞（未修）**：`--write-movie` 给的**目录不存在**时两种模式都 **signal 11**
+（`out/hl_mv.log` 里的 backtrace，有 DISPLAY 也一样；目录建好就正常）——是 `MovieWriter` 开文件
+没查失败，跟 headless 无关，属于另一个小 bug。

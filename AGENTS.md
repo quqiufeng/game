@@ -178,7 +178,7 @@ luajit tests/live.lua out/live        # 端到端自测（含重放等价断言�
 #   --agent-replay <trace> [--agent-range a:b] [--agent-loop] → gs.agent_replay()，区间回放/循环
 #   --agent-op about → 一行 AGENT_ABOUT json（引擎自述 agent 能力，换版本第一件事）
 #   --agent-op sim|diff|play|shot|movie|thumbs|caps [--agent-script S] [--agent-out DIR] [--agent-a A --agent-b B]
-#                                        → 单进程跑完（shot 要 xvfb-run + vulkan；headless 不出 png）
+#                                        → 单进程跑完（shot/movie 要显示驱动；无 DISPLAY 时引擎自己 re-exec 到 xvfb-run，不用手包）
 #   gs.agent_fail(gate, note) / gs.agent_exit_code(gate) → 引擎侧的归因通道 + §5 退出码字典（F4）
 #   --agent-gate "<词表>" [--agent-name demo2] [--agent-out dir] → 引擎跑 tests/gate.lua，
 #        打印一行三元组 JSON，退出码就是门禁退出码（F4/F8；Lua 报错也会打 AGENT_FAIL 行）
