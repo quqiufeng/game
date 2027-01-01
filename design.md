@@ -1452,5 +1452,13 @@ luajit tools/turn360.lua out/asset_kntest/xxx.png --name knight --style cartoon
 - 卡通骑士正面帧 `knight_walk16_front/kntfr_0.png --style cartoon` → `out/turn360_knifront/knifront_turn360.gif`
   （横幅 1024²、`bg=magenta` 那次是 auto；逐帧 `thumbs.png` 确认 正→侧→背→侧→正 一圈连贯、形象不飘）
 
+**背景色是怎么来的（用户问「为什么有背景色」）**：图生视频出的 mp4 **没有 alpha 通道**，
+背景就是 prep 贴上去那块纯色（默认 gray）——所以 gif 一开始带底色。想要透明底得自己抠：
+`tools/turn360.lua` 第 4b 步已补 —— 取抽帧首图四角的**中位色当键色**（实测骑士那版 `EC61C6`）→
+`ffmpeg -vf "fps,scale,chromakey=0x<key>:0.13:0.06,format=rgba"` → PIL 二值 alpha(>110) → 透明 gif
+（`<name>_turn360_alpha.gif`，disposal=2 + transparency=0）。**别用 prep 的 bg 值当键色**：
+视频模型会轻微改色（送进去的 magenta 是 (255,0,255)，回来是 EC61C6），必须探首帧实际颜色。
+`--from-mp4 <已有 mp4>` = 跳过 prep/upload/video、只重出 gif（credits=0），调 gif 参数/复现不花钱。
+
 **边界**：这是**展示用** 2D 视频/gif，不是真 3D mesh（要 mesh 走 TripoSR 那条，未验）。
 要能被游戏当素材用还得再走 §12.15.18 的 vid2sprite 抽帧 + 素材门禁。
