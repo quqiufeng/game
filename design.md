@@ -397,9 +397,9 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | | 改动 | 为什么进引擎（而不是留在外面） | 判据 |
 |---|---|---|---|
 | **F0** | **确定性内核**：固定 `physics_ticks_per_second`、禁 `randf()` 走自带 `RandomNumberGenerator(seed)`、帧时间禁用 `delta` 只看 tick | 确定性现在是靠约定守的（`use_fixed_seed`、`--fixed-fps`），引擎里本来就该是默认 | 同脚本跑两遍 `sim_hash` 相同（现在靠 Lua Sim 才有） |
-| **F1** | **逐 tick 状态吐出**：内置 `dbg_state` 钩子，每 tick 序列化实体状态（canonical JSON + hash） | 现在 `sim_state` 在 Lua、`render_diag` 在 GDScript，两边得靠 trace/plan 文件配对，配错就是「对齐失败」 | 引擎直接吐 `state.jsonl`，外部零配对 |
-| **F2** | **输入脚本化**：`--script "right:60;ult;wait:120"` 由引擎解析，注入语义输入而非真实设备事件 | 现在词表解析在 `tests/gate.lua`，换项目就得重写一份 | 引擎内置词表 + 可扩展动作注册 |
-| **F3** | **回放/轨迹**：`--replay trace.jsonl` 逐帧重放 + 循环播放，录像可换视角 | 现在回放要重启进程重跑脚本，迭代慢 | 一条命令回放任意 tick 区间 |
+| **F1** | **逐 tick 状态吐出**：内置 `dbg_state` 钩子，每 tick 序列化实体状态（canonical JSON + hash） | 现在 `sim_state` 在 Lua、`render_diag` 在 GDScript，两边得靠 trace/plan 文件配对，配错就是「对齐失败」 | 引擎直接吐 `state.jsonl`，外部零配对（✅ 2027-01-01 `--agent-state`，见 §12.1） |
+| **F2** | **输入脚本化**：`--script "right:60;ult;wait:120"` 由引擎解析，注入语义输入而非真实设备事件 | 现在词表解析在 `tests/gate.lua`，换项目就得重写一份 | 引擎内置词表 + 可扩展动作注册（✅ 2027-01-01 `--agent-script` → `gs.agent_script()`，见 §12.1） |
+| **F3** | **回放/轨迹**：`--replay trace.jsonl` 逐帧重放 + 循环播放，录像可换视角 | 现在回放要重启进程重跑脚本，迭代慢 | 一条命令回放任意 tick 区间（✅ 2027-01-01 `--agent-replay/--agent-range/--agent-loop`，见 §12.1） |
 | **F4** | **失败归因**：失败时直接报「哪一层的哪个不变量」+ 退出码（沿用 §5 的 10–18 字典） | 归因现在在 `tests/gate.lua`，是外部脚本；引擎自带才能在引擎内部定位 | 坏输入夹具（`swallow_log`/`freeze`/`coord`/…）全红且分层正确 |
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
@@ -427,6 +427,28 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   cpp_compiler_launcher=ccache progress=no`。**改完 C 必须重编**（编的是 bin/ 下那个 162MB 的二进制）。
 - 说明：headless 下渲染器是 dummy，本来就没有可截的画面 —— 这一片的目标是「不崩、不吞错」，
   要真出帧仍然得用有显示的驱动；下一步若要 headless 真出帧得走 offscreen Vulkan（尚未做）。
+
+**F1/F2/F3 落地片（2027-01-01）**：三个 `--agent-*` 开关，把「词表解析 / 逐帧状态 / 区间回放」从项目脚本挪进引擎。
+补丁改了三个文件（`main/main.cpp`、`modules/luajit/lua_bridge.cpp`、`modules/luajit/lua_instance.cpp`），增量编 ~13s。
+
+| 开关 | 引擎做什么 | Lua 侧怎么用 | 判据 |
+|---|---|---|---|
+| `--agent-script "<词表>"` | **C++ 解析** `"right:60;pick;ult"` → 数组 `{cmd,arg}` | `gs.agent_script()` 返回 `{n=4, {cmd="right",arg="60"}, …}`（`gs.json_parse` 都不用） | 启动日志 `[godot] agent_script n=4 first=right:60` |
+| `--agent-state <path>` | 每帧调一次 Lua 钩子 `_agent_state()`，把返回值写成 `{"frame":N,"tick":T,"state":<钩子返回的 JSON>}` 一行 | `main.lua` 里定义 `function _agent_state() return gs.json_stringify({sim_state=…,sim_hash=…,render_diag=…}) end` | `st.jsonl` 行数 == 帧数；每行有 `state.sim_hash` |
+| `--agent-replay <trace> [--agent-range a:b] [--agent-loop]` | 引擎持有 trace 路径 + 区间 + 循环标志 | `gs.agent_replay()` 返回 `{path,from,to,loop}`；`main.lua` 的 tick 推进按 `replay_from/replay_to/replay_loop` 夹 | `--agent-range 100:130 --write-movie` → **32 帧**（100..130 + 末帧）；`--agent-loop` 跑到被 kill（1284 帧没自己停） |
+
+**坑（F1 必读）**：Lua 脚本是用 `lua_setfenv` 跑的，**全局不在 `_G` 里** →
+C++ 里 `lua_getglobal(L, "_agent_state")` 永远拿不到。修法：`LuaInstance::create_env()` 在
+`lua_pcall` 之后从 env 里取 `_agent_state`，存到 registry 键 `"godot.agent_state_fn"`；
+`LuaBridge::call_agent_state()` 用 `lua_getfield(L, LUA_REGISTRYINDEX, "godot.agent_state_fn")` 取。
+（症状：`--agent-state` 的文件被建出来但 **0 行**、没有任何报错——因为 `lua_getglobal` 只是拿到 nil。）
+
+门禁复验：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`；`tests/selftest.lua` → PASS。
+
+**F5 第二片（2027-01-01 实测）：headless 真出帧 = `xvfb-run`**（引擎不用改）：
+`xvfb-run -a godot --rendering-driver vulkan --path godot --fixed-fps 60 --write-movie out/x.png --quit-after 10`
+→ rc=0、10 张 640x360 真画面（`std≈43`，不是黑帧）。`--display-driver headless` 是 dummy 渲染器，
+永远没有像素；要有像素就得给它一个 X 显示（Xvfb 就是最小的那个）。
 
 ### 12.1 已动手：引擎侧三个 `--agent-*` 开关（F6 第一片 + F0/F1 各一片，2026-12-31 实测通过）
 

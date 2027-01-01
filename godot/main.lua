@@ -44,6 +44,9 @@ states = {}          -- 1 起：states[tick + 1]
 hashes = {}
 steps_by_tick = {}
 total_ticks = 0
+replay_from = -1      -- F3: --agent-range 的起点/终点（-1 = 不设）
+replay_to = -1
+replay_loop = false
 tick = 0
 frames = 0
 tex = {}
@@ -859,6 +862,13 @@ function _process(delta)
 	if tick >= #states then
 		tick = #states - 1
 	end
+	if replay_to >= 0 and tick > replay_to then
+		if replay_loop then
+			tick = math.max(0, replay_from)
+		else
+			tick = replay_to
+		end
+	end
 	sync_view()
 	self.queue_redraw()
 	local evs = steps_by_tick[tick] or {}
@@ -871,10 +881,32 @@ function _process(delta)
 			pending_shots[#pending_shots + 1] = ev.arg
 		end
 	end
-	if tick >= total_ticks then
+	if replay_to >= 0 then
+		if tick >= replay_to then
+			if replay_loop then
+				tick = math.max(0, replay_from)
+			else
+				done = true
+				pending_quit = true
+			end
+		end
+	elseif tick >= total_ticks then
 		done = true
 		pending_quit = true
 	end
+end
+
+-- F1：--agent-state <path> 的钩子。引擎每帧调用它，把返回值写成
+-- {"frame":N,"tick":T,"state":<这里返回的 JSON>} 一行（文件/节奏由引擎管）。
+function _agent_state()
+	local st = states[tick + 1] or (live and live.g:state()) or nil
+	if st == nil then return "" end
+	local h = hashes[tick + 1] or (live and live.g:hash()) or ""
+	return gs.json_stringify({
+		sim_state = st,
+		sim_hash = h,
+		render_diag = _render_diag(),
+	})
 end
 
 function _draw()
@@ -937,6 +969,14 @@ function _ready()
 	local trace_path = gs.singleton("OS").get_environment("TRACE")
 	local plan_path = gs.singleton("OS").get_environment("PLAN")
 	local live_dir = gs.singleton("OS").get_environment("ISO_LIVE")
+	-- F3 引擎级回放：--agent-replay <trace> [--agent-range a:b] [--agent-loop]
+	local rep = gs.agent_replay and gs.agent_replay() or nil
+	if rep then
+		if trace_path == "" then trace_path = rep.path end
+		if rep.from and rep.from >= 0 then replay_from = rep.from end
+		if rep.to and rep.to >= 0 then replay_to = rep.to end
+		replay_loop = rep.loop == true
+	end
 	if live_dir ~= "" then
 		-- 互动模式：不读 trace，内嵌 LuaJIT 自己跑 sim，外部进程像玩家一样发命令
 		if _live_init(live_dir) ~= true then
@@ -1009,6 +1049,10 @@ function _ready()
 	print("[boot] plan_parse=" .. tostring(math.floor((os.clock()-_b1)*1000)) .. "ms")
 	if total_ticks <= 0 then
 		total_ticks = #states - 1
+	end
+	-- F3：--agent-range a:b 的起点由引擎给 → 第一帧就从 a 开始（tick 在 _process 里先 ++）
+	if replay_from > 0 then
+		tick = replay_from - 1
 	end
 
 	local ps = gs.singleton("ProjectSettings")
@@ -1086,6 +1130,11 @@ function _ready()
 	local nsteps = 0
 	for _ in pairs(steps_by_tick) do
 		nsteps = nsteps + 1
+	end
+	local ags = gs.agent_script and gs.agent_script() or nil
+	if ags and ags.n and ags.n > 0 then
+		print(string.format("[godot] agent_script n=%d first=%s:%s", ags.n,
+			tostring(ags[1] and ags[1].cmd), tostring(ags[1] and ags[1].arg)))
 	end
 	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s map=%s",
 		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src),
