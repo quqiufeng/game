@@ -428,6 +428,23 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 - 说明：headless 下渲染器是 dummy，本来就没有可截的画面 —— 这一片的目标是「不崩、不吞错」，
   要真出帧仍然得用有显示的驱动；下一步若要 headless 真出帧得走 offscreen Vulkan（尚未做）。
 
+**F8 落地片（2027-01-01）：`--agent-gate` —— 引擎自己的三元组入口（不再依赖 lite 的 iso_game 工具）**
+- 分工：**接口归引擎，层判据归项目**。引擎负责「一条命令 → 一行 JSON + 固定退出码」这条契约，
+  八层的实际检查仍是项目的 `tests/gate.lua`（判别器与 selftest 夹具不动）。
+- 实现（`main/main.cpp` + `lua_bridge.cpp`）：`--agent-gate <script> [--agent-name N] [--agent-out DIR]`
+  在 `ScriptServer::init_languages()` 之后、主场景之前：把 gate 脚本路径按项目约定
+  `ProjectSettings.globalize_path("res://") + "../tests/gate.lua"` 拼出来，交给**内嵌 Lua VM**
+  （`run_agent_gate()`：造一张 `arg` 表、`luaL_loadfile` + `lua_pcall`）。gate.lua 自己 `print` 三元组
+  并 `os.exit(exit_code)` → 引擎进程的退出码**就是**门禁的退出码。
+- 兜底：gate 脚本不存在 → `AGENT_FAIL {"gate":"api","exit_code":17,…}` + `_exit(17)`；
+  gate 跑完却没 exit → `AGENT_FAIL {"gate":"log","exit_code":16,…}` + `_exit(16)`。
+- 判据（实测）：
+  - 正例 `--headless --path godot --agent-gate "<demo2 词表>" --agent-name demo2 --agent-out <dir>`
+    → **rc=0** + 一行 `{"ok":true,"failed_gate":null,"exit_code":0,…,ssim=1.0000 phash_hd=0}`。
+  - 反例（换个词表但沿用 golden 名 demo2）→ `{"ok":false,"failed_gate":"visual","exit_code":18,…}`
+    且符号/退出码一致（失败直接归因到层）。
+- 回归：`tests/caps.lua` → pass=25 fail=0 na=2。
+
 **F4 第一片（2027-01-01）：Lua 运行/编译错误 → 引擎自己报「哪一层 + 退出码」**
 - 症状（改前）：`lua: … error running …` 只是一行 `ERR_PRINT`，进程**照样 exit 0**；归因全靠外部
   `tests/gate.lua` 去 grep 日志。跑一次引擎的 agent 拿不到任何结构化失败信息。
