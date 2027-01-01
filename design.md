@@ -1148,122 +1148,13 @@ luajit tools/vid2sprite.lua out/vid_block/block.mp4 --out out/asset_knight_block
 **以后加新动作就三步**：`img_nano.sh` 出绿幕关键帧 → apimart `videos/generations` 出 mp4 →
 `luajit tools/vid2sprite.lua <mp4> --out out/asset_<名字> --install godot/assets/<名字>16`。
 
-#### 12.15.11 路线① 2.5D 视差（单图 + 深度图 → shader，2027-01-01）
+#### 12.15.11~12.15.13 路线① 2.5D 视差（已删除，2027-01-01）
 
-**要解决的事**：一张静态精灵怎么「稍微动/转一点」。不建真 3D 模型，只估一张深度图，
-在 canvas_item shader 里按深度横向位移 UV —— 成本最低、画风零损失，但只能 ±15~25°（转不到 180°，
-要真转身只有路线② image-to-3D）。
-
-**两步、两条命令**（1 = 模型推理，只能 Python；2 = 渲染，走引擎）：
-
-```bash
-# 1) 深度图（Depth Anything V2 Small，384px 级，3080 上一张 ~1s）
-luajit tools/depthmap.lua godot/assets/knight_walk16/knight_0.png --out out/depth_knight
-#   → DEPTHMAP {"ok":true,"n":1,"out_dir":…,"model":"depth-anything/Depth-Anything-V2-Small-hf"}
-#   venv 用 /data/venv（torch 2.6+cu126, CUDA 可用）；换解释器用 DEPTH_PY=…
-#   注意：tools/depthmap.lua 必须给 --out 绝对路径或相对仓库根（内部 abs() 补齐）
-
-# 2) 视差探针（canvas_item shader，出 N=5 帧 yaw=-1..1）
-PARALLAX_IMG=$PWD/godot/assets/knight_walk16/knight_0.png \
-PARALLAX_DEPTH=$PWD/out/depth_knight/knight_0_depth.png \
-PARALLAX_OUT=$PWD/out/parallax_probe [PARALLAX_STRENGTH=0.10] \
-~/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64 \
-    --path godot --script res://tests/parallax_probe.lua
-#   → 一行 PARALLAX {"ok":true,"out":…,"frames":5,…}
-```
-
-**shader 公式**（`godot/tests/parallax_probe.lua` 里的 SHADER）：
-`d = depth(uv).r - 0.5`（白=近），`src.x = uv.x - d * yaw * strength`，越界按 smoothstep 淡出，
-再拿深度做一点假明暗 `mix(0.82, 1.12, depth)`。`strength=0.10` 是实测肉眼可见又不撕裂的值
-（0.06 太弱）。
-
-**实测**（96×160 行走第 0 帧 + Depth Anything V2 Small）：
-`y0 vs y4: mean=0.660 changed_frac=0.0442 peak=229`（极角帧确实动了）；
-`out/parallax_probe/grid_zoom.png` 五帧并排目视 = 头/羽饰/手臂有轻微视差错位，能看出体积。
-
-**已知局限（别高估它）**：
-- Depth Anything 在小尺寸精灵上给的是**软团块**（羽饰只有淡淡的层次），所以位移幅度小；
-  要更硬的层次得先放大到 384+ 再估深度，或改用分层（拆件）路线。
-- 只有 `uv.x` 位移（水平视差），没有遮挡补全 → 转太大就露边；`strength > 0.15` 会出现拉伸条纹。
-- **还没接进 `godot/main.lua` 投影层**（这是探针，判据在 `out/parallax_probe/`）；
-  真接进去要按 §2 的纪律：dirty 判断 + `gs.bulk.set_shader`，且不能改 sim_hash。
-
-**视差 demo（2027-01-01 补）**：探针加了两个环境变量做动画 —— `PARALLAX_N=16`（帧数）、
-`PARALLAX_WAVE=1`（`yaw = sin(2πi/N)` 来回摆动，不 WAVE 时是 -1→1 线性）。走一遍：
-`PARALLAX_STRENGTH=0.12 PARALLAX_N=16 PARALLAX_WAVE=1` → 16 帧 `out/parallax_gif/y*.png`
-→ 裁到精灵 bbox 放大 2× 后 `ffmpeg -framerate 10 -vf split/palettegen+paletteuse` 出
-`out/parallax_probe/demo.gif`（770K，392×576，10fps 循环）。静帧对照 `out/parallax_probe/compare.png`（左原图/右视差帧）。
-
-**坑**：探针画布必须 **640×360**（`godot/project.godot` 的 viewport 尺寸）——写成 320×320
-时 `get_texture().get_image()` 出的图 640×360、精灵只占左上角一块，右边是灰边（不是 bug）。
-
-#### 12.15.12 视差接进投影层（`godot/main.lua`，2027-01-01）
-
-**做了什么**：把路线① 的视差接进真游戏（不是探针）——每个单位一个 `ShaderMaterial` 同时管
-**受击闪白 + 视差**（一张 canvas_item 只能挂一个 material，必须合成一个 shader）。
-- `PARALLAX_SHADER`（`godot/main.lua` 顶部）：`flash` 之后加 `depth_tex / yaw / strength` 三个 uniform，
-  `src.x = UV.x - (depth(UV).r-0.5) * yaw * strength`。深度图缺失或 `ISO_PARALLAX=0` →
-  `parallax_on=false`，`flash_shader.code` 用老的 `FLASH_SHADER`（**可回退**，画面与改前一致）。
-- 深度图放 `godot/assets/knight_walk16/depth.png`（96×160，16 帧估出后取第 0 帧那份；
-  16 帧深度图存 `out/depth_walk16/`，逐帧深度互变 mean=20.3，和精灵互变 24.8 同量级）。
-- `yaw` 由 tick 推（`sin(2π*tick/48 + 相位)`，相位 = `id % 8` 各不同步），**纯表现量**：
-  不改 sim_hash、不碰玩法；量化到 `1/4` 步长（`PARALLAX_STEP=1/4`）后 dirty 才写。
-- 写回走**同一条 `gs.bulk.set_shader` 通道**（`by_mats/by_vals/by_n`，另一批参数名 `"yaw"`），
-  每帧纯 Lua 算完 → 批量提交，符合 AGENTS §2 的纪律。
-
-**量了再改（bench stress，2001 帧 × 40 单位）**：
-
-| 档 | frame_avg | loop_avg | draw_avg |
-|---|---|---|---|
-| 改前（pre） | 577.4us | 230.4 | 568.5 |
-| 改后 `PARALLAX_STEP=1/8` | 597~612us | 258~262 | 589~603 |
-| 改后 `PARALLAX_STEP=1/4` | **567.7us** | 238.0 | 559.0 |
-| `ISO_PARALLAX=0`（回退） | 556.1us | 225.7 | 547.3 |
-
-→ 量化步长 1/8 每帧多写 ~40 次参数（+20us），1/4 降到 ~+8us loop（在 run 间 ±5% 噪声内）。
-**结论：step 取 1/4**。回退档（`ISO_PARALLAX=0`）比改前还低一点 → 没有回归。
-
-**门禁**：`gate --name demo2` → `ok=true failed_gate=null`，
-`motion mean=1.159 peak=172 changed=0.0296 | ssim=0.9984 phash_hd=0 roi_hud=1.0000 roi_board=0.9982`；
-`tests/selftest.lua` → `SELFTEST PASS`。
-
-**游戏内 demo**：`luajit tests/movie.lua "right:60;pick;wait:60;ult;whirl;wait:120;pick;ult;wait:120" out/mov_par3 12`
-→ 361 帧；按单位 bbox 裁 `(380,150)-(510,320)` 放大 3× → `ffmpeg -framerate 16` 出
-`out/mov_par3/parallax_ingame.gif`（210 帧，单位走路+挥剑，羽饰/头盔有轻微视差）。
-
-**坑**：
-- 一张 canvas_item **只能挂一个 ShaderMaterial** → 闪白和视差必须合进一个 shader，别想着加第二个 material。
-- 深度图一张只对应一帧的姿势；换动作（挥剑/格挡）要用各自的深度图，否则位移会错位。
-  当前只给行走帧绑了一张（共用），够看效果；要精确得按 `frame` 切深度图（uniform 换成 atlas + uv 偏移）。
-
-#### 12.15.13 视差深度图逐帧切（16 帧 atlas，2027-01-01）
-
-**问题**（§12.15.12 的尾巴）：之前一张 `depth.png`（行走第 0 帧的深度）被所有帧共用 →
-挥剑/格挡时深度图与姿势不对应，位移错位。
-
-**做法**：16 帧深度图拼成 4×4 atlas（每格 96×160 → 384×640），shader 按 `dframe` 选格：
-
-```glsl
-vec2 cell = vec2(mod(dframe, dgrid.x), floor(dframe / dgrid.x));
-float d = texture(depth_tex, (cell + UV) / dgrid).r - 0.5;
-```
-- 建 atlas：`godot --headless --path godot --script res://tests/mk_depth_atlas.lua`
-  → `ATLAS {"ok":true,"n":16,"cell":[96,160],"grid":[4,4],"size":[384,640]}`
-  → 产物 `godot/assets/knight_walk16/depth_atlas.png`（84K；源 16 张在 `godot/assets/knight_walk16/depth/`，
-  `tools/depthmap.lua` 出的在 `out/depth_walk16/`）。
-- `godot/main.lua`：`depth_grid=4`（载入时优先 `depth_atlas.png`，读不到退回单张 `depth.png` → grid=1）；
-  `dframe` 随 walk 帧号 `fr` 变，**全单位同值** → 只在 `fr` 变时批量写一次
-  （`gs.bulk.set_shader(bd_mats, "dframe", …)`，`bd_n` 用完即清，不占每帧成本）。
-- 回退链还在：无 atlas → 单张 `depth.png`；无深度图或 `ISO_PARALLAX=0` → 老 `FLASH_SHADER`。
-
-**实测**：bench stress 2001 帧×40 单位 `frame_avg=578.6us loop_avg=238.1`（和 §12.15.12 的
-567.7/238.0 同档，逐帧切深度图没有额外成本——fr 变才写一次）；
-`gate --name demo2` → `ok=true`，`ssim=0.9986 phash_hd=0`，日志 `parallax=on/4x4`。
-
-**坑（踩了 10 分钟的那个）**：`Image` 是 **refcounted**，`gs.new("Image")` 拿到实例后不能靠
-`atlas.create(w,h,…)` 建像素缓冲 —— `create` 是**静态工厂**，在实例上调用静默失败（`get_width()=0`
-→ `blit_rect` 报 `Condition "dsize == 0" is true`）。正确写法：
-`gs.static("Image", "create", w, h, false, fmt)`（`_make_tileset` 里就是这么写的）。
+单图 + 深度图做 UV 横移的视差（含 16 帧深度 atlas 逐帧切）—— 用户判定「很假」，
+**代码/资产/文档已全部删掉**（`tools/depthmap.lua`、`depth_infer.py`、`godot/tests/parallax_probe.lua`、
+`mk_depth_atlas.lua`、`godot/assets/knight_walk16/depth*`、`main.lua` 的 `PARALLAX_SHADER`）。
+为什么不可能成：深度只是单视角距离场，横移只会「纸片拉歪」，长不出侧脸/背面。
+**别再回头试深度横移**（要假转身只有一条路：AI 视频转视角，见 §12.15.17）。
 
 #### 12.15.14 apimart API 客户端（LuaJIT FFI + libcurl，2027-01-01）
 
@@ -1327,47 +1218,15 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 （`ASSET_MODEL` 环境变量或 `--model` 可覆盖）；实测不传 `--model` 跑 `tests/asset.lua gen` →
 `meta.model="nano-banana-3-ext"`、`slice.gate_ok=true`、gen_sec=32。
 
-#### 12.15.16 路线② 多视角关键帧「假转身」（2027-01-01）
+#### 12.15.16 路线② 多视角关键帧「假转身」（已删除，2027-01-01）
 
-**为什么换**：路线①（深度图 + shader 横移 UV）信息论上不可能长出侧脸/背面 —— 见 §12.15.11–13 + Google AI
-结论：深度只是单视角距离场，横移只会「纸片拉歪」。**改走「多视角素材 + 切视角 + 挤压过渡」**。
-
-**三步（都能一条命令复现）**：
-1. **多视角出表**：拿同一张 `--ref`（`out/asset_kntest/nano/kn_test_*.png`）出两个新视角的 16 帧行走表，
-   提示词只改视角句（`THREE-QUARTER FRONT` / `FRONT`，并要求「同样 16 帧 row-major 顺序、同比例、同脚底基线、
-   纯白底、无文字无网格」）。产物 `out/mv34`、`out/mvfront`（默认模型 `nano-banana-3-ext`，0.12 credits/张，
-   各 55s / 46s，`slice --check` 都 PASS：`opaque_med=52.1% motion=18.93` / `50.5% motion=13.54`）。
-2. **入库**：`luajit tests/asset.lua install out/mv34 --dest godot/assets/knight_walk16_34`
-   → `godot/assets/knight_walk16_34/{knt34_%d.png,manifest.json,meta.json}`；front 同理。
-3. **投影层切视角**：`godot/main.lua` 里 `ISO_TURN=1` 把 34/front 两组帧**追加进同一个 SpriteFrames**
-   （帧号 = `(view-1)*16 + fr`），view 由 `TURN_PLAN[tick/4 % 36]`（**tick 的纯函数**，不读 delta / 不用随机）
-   决定 —— 和视差同一条纪律。**默认关**（`turn_views=1`）→ 门禁画面逐字节不变
-   （实测 `gate --name demo2` → `ok=true ssim=0.9986 phash_hd=0`，启动日志 `turn=off`）。
-
-**探针**：`godot/tests/turn_probe.lua`（`TURN_OUT=out/turn_probe godot --path godot --script res://tests/turn_probe.lua`）
-→ `out/turn_probe/t0..15.png` + `turn.gif` + `thumbs.png`：侧面走 → 2 帧 `scale.x` 挤压(1.0→0.66→1.0)当转身过渡
-→ 3/4 正面 → 正面。**实测坑**：设完 `texture`/`scale` 必须**等一帧再截图**（`pending` 标志），否则截到的是上一帧
-（第一帧精灵还在默认 scale 1 上，画面上是「一个小人」）。
-
-**实测数字**：`ISO_TURN=1` 起游戏 → `sprites=48 turn=multi3`；同一 tick 三视角画面确实不同（bbox 宽 170→114 px）。
-**判据/边界**：多视角 = 3 档（侧/3-4/正）够用；要「左转」就再出一组朝左（或 `flip_h`，但那会把蓝羽饰翻到反侧）；
-每个视角都是**独立 16 帧行走循环**，动作相位靠 `fr` 同源（都是 `tick/8 % 16`）对齐不会错拍。
-
-**修正（同日，用户反馈「很假 转的时候人物都变型了」）**：
-`scale.x` 挤压过渡（1.0→0.66→1.0）**必须废掉** —— 挤压在像素风上就是「角色被压扁变形」，
-眼睛一下就看出是假动作。改成**多档视角 + 无挤压**：
-- 视角从 3 档加到 **5 档（0°/22°/34°/67°/90°）**，22 与 67 两档各多出一次 `asset.lua gen`
-  （同 `--ref`，只改视角句：`out/mv_prompt_22.txt` / `out/mv_prompt_67.txt`；门禁 PASS：
-  `opaque_med=51.1% motion=16.43` / `51.4% motion=19.92`），入库 `godot/assets/knight_walk16_22|_67/`。
-- 过渡 = **档位足够密**：每档停 32 tick（`TURN_PLAN = {1,2,3,4,5,4,3,2}` 来回转），
-  腿的相位用**全局 `tick/8 % 16`**（不按档重置）→ 切档瞬间不跳拍、不变形。
-- 探针 `turn_probe.lua` 改成读 5 档（默认），`TURN_DIRS/TURN_PRES` 可覆盖；`TURN_N=40 TURN_HOLD=8`。
-- 产物 `out/turn_probe5/{t0..39.png, turn5.gif, views_strip.png}`（5 档一帧并排对比）。
-- 门禁仍不变：`gate --name demo2` → `ok=true ssim=0.9986 phash_hd=0`；`ISO_TURN=1` → `sprites=80 turn=multi5`。
+5 档视角关键帧（0°/22°/34°/67°/90°）+ 切视角 —— 用户判定「效果不行 / 像幻灯片」（档位之间跳变）。
+**代码/资产/文档已全部删掉**（`godot/tests/turn_probe.lua`、`godot/assets/knight_walk16_22|_34|_67|_front`、
+`main.lua` 的 `ISO_TURN` / `TURN_PLAN` / `turn_views`）。
 
 #### 12.15.17 路线③ AI 视频转视角「假转身」（2027-01-01，最终版）
 
-**用户判据**：5 档多视角关键帧（§12.15.16）「效果不行」——档位之间跳变、像幻灯片。
+**用户判据**：5 档多视角关键帧（§12.15.16，已删除）「效果不行」——档位之间跳变、像幻灯片。
 **换路线**：**图生视频（seedance-2.0-fast）生成一段真实的转身视频 → 抽 16 帧 → 抠绿幕 → 精灵表**。
 这条路是唯一「真的把身体转过去」的：中间角度是模型逐帧插值出来的，不是硬切。
 
@@ -1387,7 +1246,7 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 
 **产物**：`out/asset_turn2/{kntturn_0..15.png, sheet.png, manifest.json, meta.json, turn16.gif, preview.png}`
 入库 `godot/assets/knight_turn16/`（96×160 × 16 帧，`turn16.gif` 已发微信）。
-**下一步（未接投影层）**：`ISO_TURN=1` 可改用这一组合（取代 5 档 keyframe），或做「转身触发」：静止时播 `knight_walk16`，
+**下一步（未接投影层）**：做「转身触发」：静止时播 `knight_walk16`，
 转向前播一次 `knight_turn16` 16 tick 再切到对应朝向。
 
 #### 12.15.18 路线③b 360° 转身 + 大尺寸（2027-01-01）
@@ -1419,7 +1278,7 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 （比例 0.6），`opaque_med` 23.8% 不因缩放糊；96×160 会把 960 的画面缩到 1/10 丢细节。
 
 **产物**：`out/asset_turn360c/{knt360_0..23.png, sheet.png, manifest.json, meta.json, turn360.gif, preview.png, big.png}`；
-gif 已发微信（`turn360.gif`，24 帧 12fps，约 440KB）。**未接投影层**（同上：可替换 `ISO_TURN` 或做转身触发）。
+gif 已发微信（`turn360.gif`，24 帧 12fps，约 440KB）。**未接投影层**（同上：可做转身触发）。
 
 #### 12.15.19 一条命令：正面图 → 360° 转身展示图（角色展示用）
 
