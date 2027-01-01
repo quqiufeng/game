@@ -576,6 +576,16 @@ function sync_view()
 			last = {}
 			unit_last[id] = last
 		end
+		-- 朝向：素材朝右 → 必须整段镜像才不「倒着走」
+		-- 敌人是往左推的（u.x 递减），朝右的素材不翻转就是倒着走。
+		-- 这里按**位移**判朝向（纯投影，不猜规则）：x 变小 → 面朝左（flip_h=true）。
+		if last.sx ~= nil and last.sx ~= sx then
+			local face = sx < last.sx
+			if last.face ~= face then
+				nd.spr.flip_h = face
+				last.face = face
+			end
+		end
 		if last.sx ~= sx or last.sy ~= sy then
 			local k = bp_n + 1
 			bp_n = k
