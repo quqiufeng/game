@@ -1994,3 +1994,47 @@ selftest 红 → **17**（api：判别器自己坏了，门禁不可信）；gat
 `gate --name demo2` → `ok=true`、`ssim=0.9944 phash_hd=1 roi_hud=1.0000 roi_board=0.9937`
 （比例微调 170 vs 167 → 画面差 1 个 phash 位，仍在容差内，不用 --bless）；
 看图：`out/slashchk/a.png` 挥剑帧的角色与邻居走路角色同高、脚底同线（atk scale 1.055 生效）。
+
+### 12.28 offscreen Vulkan（headless 真出帧）：探查结论 + 为什么还没做（2027-01-01）
+
+**现状**：`--headless` 走 `DisplayServerHeadless`，它的 `create_func` 无条件
+`RasterizerDummy::make_current()`，且 `get_rendering_drivers_func()` 只列出 `{"dummy"}`
+（`servers/display/display_server_headless.{h,cpp}`）。所以
+`godot --headless --rendering-method mobile --rendering-driver vulkan` 也是 **dummy 渲染器**
+（日志里那堆 `RendererDummy… leaked` 就是它），headless 下没有 RenderingDevice 可言。
+「无 DISPLAY 也能出帧」现在靠的是 `~/iso_gen/godot/patches/0003-auto-xvfb.patch`
+（`godot_linuxbsd.cpp` 里 `lite_maybe_reexec_under_xvfb`：无 DISPLAY 时自己 re-exec 进 `xvfb-run -a`）。
+
+**查过的路线 1：VK_EXT_headless_surface（失败，驱动层）**
+- 载入器确实列出了 `VK_EXT_headless_surface`（`vkEnumerateInstanceExtensionProperties` 24 个里就有它），
+  `vkCreateHeadlessSurfaceEXT(inst, {sType}, NULL, &surf)` 在 **NVIDIA RTX 3080 上返回 VK_SUCCESS**。
+- 但紧接着 `vkGetPhysicalDeviceSurfaceCapabilitiesKHR` / `vkGetPhysicalDeviceSurfaceFormatsKHR`
+  **在 NVIDIA 驱动里直接 SIGSEGV**（探针：`/tmp/vkhead4.c` `vkhead5.c`，打印到 `dev=NVIDIA GeForce RTX 3080`
+  下一行就 core dump）。同一个探针用 lavapipe（`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`）
+  是好的：`caps r=0 min=4 max=0 cur=4294967295x4294967295`。
+- 结论：**headless surface 这条路在 NVIDIA 专有驱动上走不通**（不是 Godot 的问题，裸 Vulkan 就崩）。
+
+**查过的路线 2：完全不要 surface（可行，但要有意改三处）**
+`servers/rendering/rendering_device.cpp` 的 `RenderingDevice::initialize(context, p_main_window)`：
+- `p_main_window != INVALID_WINDOW_ID` 时会 `surface_get_from_window()` 并 `ERR_FAIL_COND_V(main_surface == 0)`；
+  但整条 pipeline 在 `main_surface == 0` 时是可运行的：`frame_count = 1`、
+  设备选择走 `detect_device && (present_supported || main_surface == 0)`、
+  主队列 `command_queue_family_get(bits, 0)`（`p_surface != 0` 才查 present 支持）。
+- **坑 1**：`is_main_instance = (singleton == this) && (p_main_window != INVALID_WINDOW_ID)`
+  → 传 INVALID 会让主设备不是「main instance」（影响 header 打印、project pipeline cache、
+  以及 `submit()/sync()` 的 `ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.")` 守卫）。
+  需要把「主实例」与「有窗口」解耦。
+- **坑 2**：`screen_create(MAIN_WINDOW_ID)` → `driver->swap_chain_create(surface)` 需要 surface；
+  `screen_prepare_for_drawing()` 在 `screen_swap_chains` 里找不到就 `ERR_FAIL_COND_V_MSG` 每帧刷 ERROR，
+  而 `RendererCompositorRD::blit_render_targets_to_screen()`（`renderer_compositor_rd.cpp:43`）正是每帧走它。
+  没 swapchain 时必须让 blit 静默跳过（它已经有 `if (err != OK) return;` 的「窗口最小化」早退，可以把错误来源改掉）。
+- **坑 3**：`DisplayServer::can_create_rendering_device()` 硬编码 `name == "headless" → false`（`display_server.cpp:2194`），
+  要一并放开。
+
+**结论（待办，未动手）**：要真做，新增一个 `DisplayServerOffscreen`（照 `DisplayServerHeadless` 抄 stub，
+把 `create_func` 改成：建一个 `RenderingContextDriverVulkan` 子类（`_get_platform_surface_extension()` 返回
+nullptr，`surface_create` 返回占位 Surface 或干脆不建）+ `RenderingDevice::initialize(ctx, INVALID)` +
+`RendererCompositorRD::make_current()`），并按上面坑 1~3 各打一个小补丁；
+截图路径不受影响（`main.lua` 的 shot 用 `get_viewport().get_texture().get_image()`，读的是 RD 渲染目标，不是屏幕 swapchain）。
+预估 150~300 行引擎 C++、3~4 个文件 + 12s 增量编循环 + 一遍 `tests/all.lua` 对照。
+**在此之前 headless 出帧继续用 auto-xvfb（已验，gate demo2 全绿）。**
