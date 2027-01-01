@@ -1295,3 +1295,34 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 被 `va_arg(long)` 读成垃圾。表现：`POSTFIELDSIZE` 传成 0 → 服务端 `unexpected end of JSON input`（400），
 `curl_easy_perform` 返回 `rc=nil`（`ffi.cdef` 里把 `CURLcode` 写成 `void` 就看不到返回码 —— 要写 `int`）。
 **数值参数一律 `ffi.cast("long", v)`，字符串 `ffi.cast("const char *", s)`**，写两个小包装 `set_long/set_ptr`。
+
+#### 12.15.15 出图模型性价比 A/B（2027-01-01，apimart）
+
+**问题**：`tests/asset.lua gen` 写死 `gemini-nano-banana-2.1`，而它是 **token 计费**
+（实测一张 1024² 4x4 表 `credits_cost=0.305`，按张计费的 `-ext` 系列只要 0.08–0.12）。
+**同一提示词 + 同一 `--ref`（`out/gen_test/nano_knight.png`）** 跑 6 个模型，判据两条：
+`slice --check` 过不过（素材门禁）+ 实际扣费（`GET /v1/usage?group_by=model`）。
+
+| 模型 | 价(credits/张) | gen_sec | 素材门禁 | 备注 |
+|---|---|---|---|---|
+| `gemini-nano-banana-2.1`（原用） | **0.305**（token） | 20 | PASS | 12 次共 5.01 credits |
+| `gemini-nano-banana-2.1-ext` | 0.12 | 42 | PASS | 同代按张版 |
+| `nano-banana-3-ext` | 0.12 | 39 | PASS | 新一代 |
+| `nano-banana-2-lite-ext` | 0.08 | 33 | PASS | **最便宜且过门禁**（lite，只 1K；cells 明显小一圈） |
+| `gpt-image-2-ext` | 0.085 | 47 | PASS | 最慢，风格偏欧美硬线 |
+| `muse-image-2-ext` | 0.048 | 25 | PASS | 最便宜，画风/比例略有差异 |
+
+**结论**：**默认换成 `-ext` 按张版**（0.08–0.12 vs 0.305，省 60–85%），质量门禁全过。
+要画质稳（和我们现有 knight 素材同风格）用 `nano-banana-3-ext` / `gemini-nano-banana-2.1-ext`；
+要极致省钱用 `nano-banana-2-lite-ext`（0.08）——但 lite 出的角色在单元格里偏小，
+`slice` 的 `scale` 会自动放大补回来，不影响门禁。`tests/asset.lua` 加 `--model` 透传
+（之前写了 `--model` 参数却没传给出图命令，是 bug —— 已修，见 §12.15.14）。
+
+**踩坑**：计费页 slug 是 `gemini-nano-banana-2-1-ext`（连字符），**API 认的是带点的
+`gemini-nano-banana-2.1-ext`** —— 用 slug 提交直接 400 `model_not_found`。
+查价：`curl -sS https://apimart.ai/zh/pricing?type=image`（`id="pricing-<slug>"` 分块，
+第一列「当前价格」才是你要付的档）；查实际扣费：`GET /v1/usage?group_by=model`。
+
+**落地（同日）**：`tests/asset.lua` / `tools/apimart.lua image` 的默认模型已改成 `nano-banana-3-ext`
+（`ASSET_MODEL` 环境变量或 `--model` 可覆盖）；实测不传 `--model` 跑 `tests/asset.lua gen` →
+`meta.model="nano-banana-3-ext"`、`slice.gate_ok=true`、gen_sec=32。

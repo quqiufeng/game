@@ -8,7 +8,7 @@
 --   luajit tools/apimart.lua task <task_id>                 # 查任务（原样打印 JSON）
 --   luajit tools/apimart.lua get  <path>                    # 任意 GET  /v1<path>（如 /balance）
 --   luajit tools/apimart.lua post <path> <json|@file>       # 任意 POST /v1<path>
---   luajit tools/apimart.lua image --prompt "…" [--model gemini-nano-banana-2.1]
+--   luajit tools/apimart.lua image --prompt "…" [--model nano-banana-3-ext]
 --        [--ref a.png …] [--size 1:1] [--res 1K|2K|4K] [--n 1] [--out DIR] [--prefix NAME]
 --        → 提交 /v1/images/generations → 轮询 → 下载到 DIR → 打印文件路径
 --   luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast
@@ -237,7 +237,7 @@ end
 -- 返回 {task_id=, files={path…}, urls={…}, task=任务表} 或 nil, err
 function M.image_generate(o)
   local body = {
-    model = o.model or "gemini-nano-banana-2.1",
+    model = o.model or "nano-banana-3-ext",   -- 按张计费 0.12 credits（§12.15.15 A/B）
     prompt = o.prompt,
     resolution = o.resolution or "1K",
     n = o.n or 1,
@@ -413,6 +413,10 @@ function M.cli(argv)
       r, err = M.video_generate(o)
     end
     if not r then die(err) end
+    -- 成本回执走 stderr（stdout 保持「一行一个文件路径」，asset.lua 靠它找 sheet）
+    local td = r.task and r.task.data or {}
+    io.stderr:write(string.format("APIMART {\"task\":\"%s\",\"credits\":%s,\"cost\":%s,\"status\":\"%s\"}\n",
+      tostring(r.task_id), tostring(td.credits_cost or "null"), tostring(td.cost or "null"), tostring(td.status)))
     for _, f in ipairs(r.files) do print(f) end
     return
   end

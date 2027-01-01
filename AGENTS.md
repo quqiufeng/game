@@ -261,7 +261,7 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 | 步 | 命令 | 判据（agent 读这个） |
 |---|---|---|
-| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图客户端**已迁进仓库**：`tools/apimart.lua`（**LuaJIT FFI + libcurl**，提交/轮询/下载一条命令；`tests/asset.lua` 默认走它，`ASSET_NANO_SH=tools/img_nano.sh` 可回退老 sh）；密钥 `~/.env: APIMART_API_KEY`；也可 `luajit tools/apimart.lua image --prompt "…" --ref …` 单独出图；**`--out` 必须给绝对路径**，它原样打印路径，相对路径会让 `asset.lua` 认不出产物） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
+| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图客户端**已迁进仓库**：`tools/apimart.lua`（**LuaJIT FFI + libcurl**，提交/轮询/下载一条命令；`tests/asset.lua` 默认走它，`ASSET_NANO_SH=tools/img_nano.sh` 可回退老 sh；**默认模型 `nano-banana-3-ext`**（按张计费 0.12 credits/张，比 token 计费的 `gemini-nano-banana-2.1` 实测 0.305 省 60%，A/B 见 design.md §12.15.15，`--model`/`ASSET_MODEL` 可覆盖）；密钥 `~/.env: APIMART_API_KEY`；也可 `luajit tools/apimart.lua image --prompt "…" --ref …` 单独出图；**`--out` 必须给绝对路径**，它原样打印路径，相对路径会让 `asset.lua` 认不出产物） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
 | **2 看图** | `read` 那张 sheet png（或 `tests/movie.lua` 的 `thumbs.png`） | **门禁不看语义**：同角色、帧序、动作对不对只有眼睛能判——必做，不能省 |
 | **3 门禁** | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=…% opaque_min=…% motion=…` |
 | **4 入库** | `luajit tests/asset.lua install <srcdir> --dest godot/assets/<角色><动作>16` | `ASSET {"ok":true,"step":"install","frames":16,"gate":"SLICE CHECK PASS …"}` |

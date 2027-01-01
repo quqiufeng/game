@@ -161,7 +161,7 @@ luajit tests/asset.lua meta  out/asset_knight     # 溯源：prompt / refs sha25
 
 | 步 | 干什么 | 实测 |
 |---|---|---|
-| 1 出表 | `luajit tools/apimart.lua image --prompt "<prompt>" --ref <png>… --size 1:1 --res 1K --n 1`（FFI+libcurl；老 `tools/img_nano.sh` 可回退 `ASSET_NANO_SH=`） | 19–34s，1024²，16 个走姿**同一角色** |
+| 1 出表 | `luajit tools/apimart.lua image --prompt "<prompt>" --ref <png>… --size 1:1 --res 1K --n 1`（FFI+libcurl；老 `tools/img_nano.sh` 可回退 `ASSET_NANO_SH=`；**默认模型 `nano-banana-3-ext` 0.12 credits/张**，`--model` 可换，A/B 见 design.md §12.15.15） | 32–42s，1024²，16 个走姿**同一角色** |
 | 2 切片 | `luajit tests/slice.lua <sheet.png> [--cell 96x160 --pad 4 --bg 238 --out DIR --name N]` | `SLICE OK … scale=0.5854`（白底抠透明、统一缩放、脚底对齐、水平居中） |
 | 3 门禁 | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 opaque_min=45.7% motion=17.17` |
 | 4 回源 | `out/…/meta.json` | prompt / model / refs{sha256} / sheet{sha256} / slice 参数 |

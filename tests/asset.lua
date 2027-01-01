@@ -22,6 +22,10 @@ local sha = require("sha256")
 -- 设 ASSET_NANO_SH=<sh> 可回退老的 tools/img_nano.sh（同一套 apimart 接口，输出都是「一行一个文件路径」）。
 local NANO = os.getenv("ASSET_NANO_SH") or (ROOT .. "/tools/img_nano.sh")
 local APIMART = os.getenv("ASSET_APIMART_LUA") or (ROOT .. "/tools/apimart.lua")
+-- 默认出图模型：nano-banana-3-ext（按张计费 0.12 credits/张，素材门禁 PASS）。
+-- 原来默认 gemini-nano-banana-2.1 是 token 计费，实测一张 4x4 表 0.305 credits（贵 2.5 倍）
+-- ——实测对比见 design.md §12.15.15。--model 可覆盖。
+local DEFAULT_MODEL = os.getenv("ASSET_MODEL") or "nano-banana-3-ext"
 
 local function sha256_file(p)
   local f = io.open(p, "rb")
@@ -90,8 +94,10 @@ local function cmd_gen(args)
       NANO, prompt, refs, res, outdir .. "/nano", name)
   else
     -- apimart.lua 用 --prompt 传提示词（同 img_nano.sh 的 --ref/--size/--res/--n/--out/--prefix）
-    cmd = string.format("luajit %q image --prompt %q%s --size 1:1 --res %s --n 1 --out %q --prefix %q 2>&1",
-      APIMART, prompt, refs, res, outdir .. "/nano", name)
+    local mspec = ""
+    if args.model and args.model ~= "" then mspec = string.format(" --model %q", args.model) end
+    cmd = string.format("luajit %q image --prompt %q%s%s --size 1:1 --res %s --n 1 --out %q --prefix %q 2>&1",
+      APIMART, prompt, refs, mspec, res, outdir .. "/nano", name)
   end
   local p = io.popen(cmd)
   local out = p:read("*a") or ""
@@ -120,7 +126,7 @@ local function cmd_gen(args)
   local meta = {
     name = name,
     prompt = prompt,
-    model = args.model or "gemini-nano-banana-2.1",
+    model = args.model or DEFAULT_MODEL,
     resolution = res,
     size = "1:1",
     refs = ref_meta,
