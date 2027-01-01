@@ -1496,8 +1496,7 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 
 **产物**：`out/asset_turn2/{kntturn_0..15.png, sheet.png, manifest.json, meta.json, turn16.gif, preview.png}`
 入库 `godot/assets/knight_turn16/`（96×160 × 16 帧，`turn16.gif` 已发微信）。
-**下一步（未接投影层）**：做「转身触发」：静止时播 `knight_walk16`，
-转向前播一次 `knight_turn16` 16 tick 再切到对应朝向。
+**已接投影层（2027-01-01）**：朝向翻转 → 播一次 `knight_turn16` 16 tick 再切回走路帧，见 §12.16。
 
 #### 12.15.18 路线③b 360° 转身 + 大尺寸（2027-01-01）
 
@@ -1630,3 +1629,34 @@ sheet 16 帧是标准走路循环（`out/walk_kn/asset_knwalk/sheet.png`，侧�
 
 **边界**：这是**展示用** 2D 视频/gif/精灵表，不是真 3D mesh（要 mesh 走 TripoSR 那条，未验）。
 产出的 24 帧精灵表可当游戏素材（1 帧 = 一个 15°/30° 朝向，投影层按朝向切帧）。
+
+### 12.16 转身素材接进投影层：按位移判翻转 → 播一次 16 tick「转身」（2027-01-01）
+
+**背景**：§12.15.17 的 `knight_turn16`（16 帧 96×160，AI 视频转视角抽帧）入库后一直没接进 `godot/main.lua`
+（原文写着「下一步（未接投影层）」）。这轮把它接上，**纯投影、不含任何玩法规则**。
+
+**做法（`godot/main.lua` `sync_view` 单位投影那一段，+41 行）**：
+- 触发条件**沿用已有的朝向判据**（不新增规则）：`sx < last.sx` → `flip_h = true`，face 从 false 变 true
+  的那一刻 = 「转向」；`prev_face == nil`（单位刚出现那帧）**不播**转身，避免新单位一出场就转一圈。
+- 相位只用 `tick`：`last.turn_t = tick`，`ph = tick - turn_t`，`ph < 16` 用 `turn_frames` 且 `frame = ph`；
+  `ph >= 16` 切回 `frames_res` 走路帧 + 原来的 scale/position。**帧号 = 纯 tick 的函数**（确定性不变）。
+- 换帧集时必须写回 `scale/position`（转身素材 cell 96×160、bbox 142、脚底 77 → `TURN_SCALE=96/142`），
+  并 `last.fr = nil` 强制重写一次 frame（否则脏值缓存会把旧帧号当成已写过）。
+- **素材缺失（`turn_loaded ~= 16`）→ `turn_frames == nil` → 整段跳过**，退回「直接 flip_h」的老行为。
+- 代价：翻转发生的那一帧多 3 次跨桥写（scale/position/frames）+ 帧号写；不翻转的帧**零新增开销**。
+
+**判据（可复现）**：
+1. **合成 trace**（`~/iso_gen/godot/perf/mkturn.lua`：unit 1 先向右走 20 tick 再向左走 20 tick，
+   翻转点 = tick 20）：`turn_trace.jsonl` 60 行 + `turn_plan.json` 在 tick 22 / 45 各截一张。
+2. 跑法：`TRACE=…/turn_trace.jsonl PLAN=…/turn_plan.json OUT=… ISO_AUDIO=0 godot --path godot --fixed-fps 60 --agent-deterministic`
+   → 两帧 png 出来；**看帧号**（临时 print，已还原）：tick 20 → fr 0，21 → 1，… 35 → 15，**36 → 回到走路帧 4**。
+3. **看图**：tick 22 的角色是**正面朝向镜头**（转身中第 2 帧，不是侧身走路帧）；tick 45 已回到走路帧。
+4. 门禁：`gate --name demo2` → **`ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`**
+   （demo2 的单位只往一个方向走、不触发翻转 → 画面逐字节未变，golden 不用 --bless）；
+   `tests/selftest.lua` → PASS。
+
+**坑**：
+- plan.json 里步进字段是 **`"tick"`**，不是 `"t"`（写 `t` → `math.floor(s.tick)` 拿到 nil →
+  `_ready` 抛错 → `AGENT_FAIL gate=log exit=16`，之后 `_process` 每帧 index nil）。
+- 调试 print 插在 `local fr_use = fr` 之后、`if last.turning` **之前**会打印出走路帧号（看着像「帧没变」），
+  要放在那段 if 之后再印。

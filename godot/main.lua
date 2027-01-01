@@ -65,6 +65,15 @@ slash_frame = -1
 nslash = 0
 -- 大招特效素材（res://assets/fx_ult16/，16 帧 128x128，kind=fx）：同样只由 trace 的 ev 驱动，
 -- 纯表现量、不改 sim_hash；素材缺失就整段跳过（回退到粒子 burst）。
+-- 转身素材（res://assets/knight_turn16/，16 帧 96x160）：**纯投影**——按位移判出朝向翻转时
+-- 播一次 16 tick「转身」再回到走路帧（无翻转 = 一个节点都不建、一个属性都不写）。
+-- 素材缺失（turn_frames == nil）→ 整段跳过，退回直接 flip_h。不改 sim_hash、不加玩法规则。
+turn_tex = {}
+turn_frames = nil
+TURN_TICKS = 16
+TURN_BBOX_H = 142.0     -- knight_turn16 manifest：bbox 高 142（y 15..157，cell 96x160）
+TURN_FEET_DY = 77.0     -- 脚底在 cell 里离「cell 中心」多少像素（157 - 160/2）
+TURN_SCALE = 96.0 / TURN_BBOX_H
 fx_tex = {}
 fx_frames = nil
 fx_loaded = 0
@@ -590,8 +599,33 @@ function sync_view()
 		if last.sx ~= nil and last.sx ~= sx then
 			local face = sx < last.sx
 			if last.face ~= face then
+				local prev_face = last.face
 				nd.spr.flip_h = face
 				last.face = face
+				-- 朝向变了 → 播一次转身（相位只用 tick，纯投影；没素材就不播）。
+				-- prev_face == nil 是**第一次**看到这个单位（刚出现那帧），不播转身。
+				if turn_frames ~= nil and prev_face ~= nil then
+					last.turn_t = tick
+					nd.spr.sprite_frames = turn_frames
+					nd.spr.scale = gs.Vector2(TURN_SCALE, TURN_SCALE)
+					nd.spr.position = gs.Vector2(0, UNIT_FEET_Y - TURN_FEET_DY * TURN_SCALE)
+					last.turning = true
+					last.fr = nil          -- 换过帧集 → 强制重写 frame
+				end
+			end
+		end
+		-- 转身相位（tick - turn_t）决定帧号；走完 TURN_TICKS 就切回走路帧
+		local fr_use = fr
+		if last.turning then
+			local ph = tick - (last.turn_t or tick)
+			if ph >= TURN_TICKS then
+				last.turning = false
+				nd.spr.sprite_frames = frames_res
+				nd.spr.scale = gs.Vector2(WALK_SCALE, WALK_SCALE)
+				nd.spr.position = gs.Vector2(0, UNIT_FEET_Y - WALK_FEET_DY * WALK_SCALE)
+				last.fr = nil
+			else
+				fr_use = ph
 			end
 		end
 		if last.sx ~= sx or last.sy ~= sy then
@@ -602,12 +636,12 @@ function sync_view()
 			bp_xy[2 * k] = sy
 			last.sx, last.sy = sx, sy
 		end
-		if last.fr ~= fr then
+		if last.fr ~= fr_use then
 			local k = bf_n + 1
 			bf_n = k
 			bf_nodes[k] = nd.spr
-			bf_vals[k] = fr
-			last.fr = fr
+			bf_vals[k] = fr_use
+			last.fr = fr_use
 		end
 		local hp_now = math.floor(u.hp or 0)
 		if unit_hp[id] ~= nil and hp_now < unit_hp[id] then
@@ -1121,6 +1155,10 @@ function _ready()
 			end
 		end
 		return got
+	end
+	turn_loaded = load_group("res://assets/knight_turn16/kntturn_%d.png", 16, turn_tex)
+	if turn_loaded == 16 then
+		turn_frames = _make_frames_of(turn_tex, false)
 	end
 	atk_loaded = load_group("res://assets/knight_attack16/knight_atk_%d.png", 16, atk_tex)
 	if atk_loaded > 0 then
