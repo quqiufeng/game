@@ -396,7 +396,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 
 | | 改动 | 为什么进引擎（而不是留在外面） | 判据 |
 |---|---|---|---|
-| **F0** | **确定性内核**：固定 `physics_ticks_per_second`、禁 `randf()` 走自带 `RandomNumberGenerator(seed)`、帧时间禁用 `delta` 只看 tick | 确定性现在是靠约定守的（`use_fixed_seed`、`--fixed-fps`），引擎里本来就该是默认 | 同脚本跑两遍 `sim_hash` 相同（现在靠 Lua Sim 才有） |
+| **F0** | **确定性内核**：固定 `physics_ticks_per_second`、禁 `randf()` 走自带 `RandomNumberGenerator(seed)`、帧时间禁用 `delta` 只看 tick | 确定性现在是靠约定守的（`use_fixed_seed`、`--fixed-fps`），引擎里本来就该是默认 | 同脚本跑两遍 `sim_hash` 相同（✅ 2027-01-01 改法：钉**时间基**而不是禁 delta，见 §12.1「F0 落地片」） |
 | **F1** | **逐 tick 状态吐出**：内置 `dbg_state` 钩子，每 tick 序列化实体状态（canonical JSON + hash） | 现在 `sim_state` 在 Lua、`render_diag` 在 GDScript，两边得靠 trace/plan 文件配对，配错就是「对齐失败」 | 引擎直接吐 `state.jsonl`，外部零配对（✅ 2027-01-01 `--agent-state`，见 §12.1） |
 | **F2** | **输入脚本化**：`--script "right:60;ult;wait:120"` 由引擎解析，注入语义输入而非真实设备事件 | 现在词表解析在 `tests/gate.lua`，换项目就得重写一份 | 引擎内置词表 + 可扩展动作注册（✅ 2027-01-01 `--agent-script` → `gs.agent_script()`，见 §12.1） |
 | **F3** | **回放/轨迹**：`--replay trace.jsonl` 逐帧重放 + 循环播放，录像可换视角 | 现在回放要重启进程重跑脚本，迭代慢 | 一条命令回放任意 tick 区间（✅ 2027-01-01 `--agent-replay/--agent-range/--agent-loop`，见 §12.1） |
@@ -427,6 +427,25 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
   cpp_compiler_launcher=ccache progress=no`。**改完 C 必须重编**（编的是 bin/ 下那个 162MB 的二进制）。
 - 说明：headless 下渲染器是 dummy，本来就没有可截的画面 —— 这一片的目标是「不崩、不吞错」，
   要真出帧仍然得用有显示的驱动；下一步若要 headless 真出帧得走 offscreen Vulkan（尚未做）。
+
+**F0 落地片（2027-01-01）：确定性钉在「时间基」上，**不禁 delta**（用户要求：不能和引擎的 delta 驱动冲突）**
+- 设计：不动 `Main::iteration` 的 delta 驱动、不要求玩法代码「别看 delta」。只把**喂给引擎的时间源**钉成常数，
+  delta 驱动的物理/动画/粒子照原样跑，但因为 delta 恒定 + 步数恒定，结果就是确定的。
+- `--agent-deterministic` 现在一次钉 6 个旋钮（全在 `main/main.cpp` 一个文件）：
+  `fixed_fps=60`（`MainTimerSync` 每帧发 1/60 的 process_step）、`physics_ticks_per_second=60` +
+  `max_physics_steps_per_frame=1`（**恰好 1 步/帧**）、`physics_jitter_fix=0`（不抖）、
+  `delta_smoothing=false`（不经平滑/平均，delta 就是 1/60）、`Math::seed(agent_seed)`（全局 RNG 定种，
+  `randf()/randi()` 确定）、`max_fps=60` + vsync 关。
+- 新增 `--agent-seed <N>`（默认 20270101），要换随机流就改这个数；`Math::randomize()` 仍会覆盖种子，
+  **确定性模式下的玩法代码不要调 randomize()**（这条是唯一还靠约定的一条）。
+- `--agent-probe` 现在把这几个旋钮也吐出来（`max_physics_steps_per_frame / delta_smoothing /
+  agent_deterministic / agent_seed / fixed_fps`），agent 可自查而不必猜。
+- 判据（都实测）：
+  - 同命令跑两遍 `--agent-deterministic --write-movie`（xvfb + vulkan，40 帧）→
+    **40 帧 PNG 逐字节相同**（35 帧 md5 汇总 `e93744f9…` 两次一致）。
+  - 不开 flag 的普通模式**没被动过**：probe 里 `jitter_fix=0.5 / max_fps=0 / max_physics_steps=8 /
+    delta_smoothing=true / fixed_fps=-1`（对照开 flag 的 `0.0 / 60 / 1 / false / 60`）。
+  - 门禁：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0`；`tests/play.lua` 普通模式出帧正常（std 42.7）。
 
 **F1/F2/F3 落地片（2027-01-01）**：三个 `--agent-*` 开关，把「词表解析 / 逐帧状态 / 区间回放」从项目脚本挪进引擎。
 补丁改了三个文件（`main/main.cpp`、`modules/luajit/lua_bridge.cpp`、`modules/luajit/lua_instance.cpp`），增量编 ~13s。
