@@ -67,10 +67,14 @@ local function try_load()
 		int game_slice_frame(const uint8_t *src, int sw, int sh, int bg_thresh,
 			int bx0, int by0, int bx1, int by1,
 			int out_w, int out_h, double scale, int bottom_pad, uint8_t *dst);
+		int game_vid2sprite(const char *frames_dir, const char *out_dir, const char *name,
+			int want, int cw, int ch, int cols, int rows,
+			double min_diff, double seg_thresh, int pad,
+			int *out_i, double *out_d);
 	]]
 	-- ABI 版本对不上就当没加载（宁可用慢的 Lua，也不要错的结果）
 	local ver = lib.game_native_version()
-	if ver ~= 2 then
+	if ver ~= 3 then
 		return nil, "abi mismatch: " .. tostring(ver)
 	end
 	return { ffi = ffi, lib = lib }
@@ -126,6 +130,23 @@ function M.slice_frame(src, sw, sh, bg_thresh, bx0, by0, bx1, by1, out_w, out_h,
 		return nil
 	end
 	return ffi.string(dst, n)
+end
+
+-- AI 视频 → 精灵表（native/vidsprite.c）：读 frames_dir 的全帧 PNG → 抠绿幕 → 缩 cell
+-- → 脚底对齐 → 挑动作段 → 写 <name>_k.png / sheet.png / manifest.json。
+-- 返回 { nframes, seg_a, seg_b, picks={…}, min_adj_diff, keyed } 或 nil+rc（rc: 1 读不了 2 全空帧 3 帧不够 4 写失败）
+local v2s_i = ffi.new("int[?]", 4 + 64)
+local v2s_d = ffi.new("double[2]")
+function M.vid2sprite(frames_dir, out_dir, name, want, cw, ch, cols, rows, min_diff, seg_thresh, pad)
+	local rc = lib.game_vid2sprite(frames_dir, out_dir, name, want, cw, ch, cols, rows,
+		min_diff, seg_thresh, pad, v2s_i, v2s_d)
+	if rc ~= 0 then
+		return nil, rc
+	end
+	local picks = {}
+	for k = 0, v2s_i[3] - 1 do picks[#picks + 1] = v2s_i[4 + k] end
+	return { nframes = v2s_i[0], seg_a = v2s_i[1], seg_b = v2s_i[2],
+		picks = picks, min_adj_diff = v2s_d[0], keyed = v2s_d[1] ~= 0 }
 end
 
 M.version = lib.game_native_version()

@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")"
 
 OUT=libgame_native.so
-SRC="pixdiff.c slice.c"
+SRC="pixdiff.c slice.c vidsprite.c"
 
 if [ "$1" = "clean" ]; then
 	rm -f "$OUT"
@@ -20,5 +20,5 @@ if [ "$1" = "clean" ]; then
 fi
 
 # -O2 但不开 -ffast-math：浮点顺序必须与纯 Lua 版一致（sim_hash / 像素对比要逐位对齐）
-cc -O2 -fPIC -shared -Wall -Wextra -o "$OUT" $SRC -lm
+cc -O2 -fPIC -shared -Wall -Wextra -o "$OUT" $SRC -lm -lpng -lz
 echo "built $(pwd)/$OUT"

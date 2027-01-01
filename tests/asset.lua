@@ -18,8 +18,10 @@ package.path = ROOT .. "/sim/game/?.lua;" .. package.path
 local json = require("json")
 local sha = require("sha256")
 
--- 出图脚本已迁进仓库：tools/img_nano.sh（原来在 iso_flutter/bin/ 那个别的项目里）
+-- 出图：两条路，默认走 LuaJIT FFI + libcurl 的 tools/apimart.lua（不再 fork curl/jq 子进程）；
+-- 设 ASSET_NANO_SH=<sh> 可回退老的 tools/img_nano.sh（同一套 apimart 接口，输出都是「一行一个文件路径」）。
 local NANO = os.getenv("ASSET_NANO_SH") or (ROOT .. "/tools/img_nano.sh")
+local APIMART = os.getenv("ASSET_APIMART_LUA") or (ROOT .. "/tools/apimart.lua")
 
 local function sha256_file(p)
   local f = io.open(p, "rb")
@@ -82,8 +84,15 @@ local function cmd_gen(args)
     ref_meta[#ref_meta + 1] = { path = abs, sha256 = sha256_file(abs) }
   end
   local t0 = os.time()
-  local cmd = string.format("%q %q%s --size 1:1 --res %s --n 1 --out %q --prefix %q 2>&1",
-    NANO, prompt, refs, res, outdir .. "/nano", name)
+  local cmd
+  if os.getenv("ASSET_NANO_SH") then
+    cmd = string.format("%q %q%s --size 1:1 --res %s --n 1 --out %q --prefix %q 2>&1",
+      NANO, prompt, refs, res, outdir .. "/nano", name)
+  else
+    -- apimart.lua 用 --prompt 传提示词（同 img_nano.sh 的 --ref/--size/--res/--n/--out/--prefix）
+    cmd = string.format("luajit %q image --prompt %q%s --size 1:1 --res %s --n 1 --out %q --prefix %q 2>&1",
+      APIMART, prompt, refs, res, outdir .. "/nano", name)
+  end
   local p = io.popen(cmd)
   local out = p:read("*a") or ""
   p:close()

@@ -24,6 +24,9 @@ local SPR_W, SPR_H = 32.0, 53.0
 local FLASH_TICKS, SHAKE_TICKS, ZOOM_TICKS, FADE_TICKS = 6, 10, 14, 15
 local TAU = math.pi * 2
 local FLASH_SHADER = "shader_type canvas_item;\nuniform float flash : hint_range(0.0, 1.0) = 0.0;\nvoid fragment() {\n\tvec4 c = texture(TEXTURE, UV);\n\tc.rgb = mix(c.rgb, vec3(1.0, 0.96, 0.86), flash);\n\tCOLOR = c * COLOR;\n}\n"
+-- 闪白 + 2.5D 视差（design.md §12.15.11）：按深度图横移 UV，yaw 由 tick 推（纯表现量，不改 sim_hash）。
+-- 深度图拿不到 / ISO_PARALLAX=0 → 退回 FLASH_SHADER（画面与以前一致，可回退）。
+local PARALLAX_SHADER = "shader_type canvas_item;\nuniform float flash : hint_range(0.0, 1.0) = 0.0;\nuniform sampler2D depth_tex : filter_linear, repeat_disable;\nuniform float yaw = 0.0;\nuniform float strength = 0.08;\nuniform float dframe = 0.0;\nuniform vec2 dgrid = vec2(1.0, 1.0);\nvoid fragment() {\n\tvec2 cell = vec2(mod(dframe, dgrid.x), floor(dframe / dgrid.x));\n\tfloat d = texture(depth_tex, (cell + UV) / dgrid).r - 0.5;\n\tvec2 src = vec2(UV.x - d * yaw * strength, UV.y);\n\tfloat fade = smoothstep(0.0, 0.02, src.x) * smoothstep(0.0, 0.02, 1.0 - src.x);\n\tvec4 c = texture(TEXTURE, clamp(src, vec2(0.0), vec2(1.0)));\n\tc.rgb = mix(c.rgb, vec3(1.0, 0.96, 0.86), flash);\n\tCOLOR = vec4(c.rgb, c.a * fade) * COLOR;\n}\n"
 
 local function clampf(v, lo, hi)
 	if v < lo then return lo end
@@ -79,6 +82,13 @@ unit_hp = {}
 unit_last = {}
 hit_tick = {}
 flash_shader = nil
+-- 2.5D 视差：深度图 + 每 tick 的 yaw（纯表现量；深度图缺失 → parallax_on=false 走老闪白 shader）
+depth_tex = nil
+parallax_on = false
+depth_grid = 1           -- 深度图 atlas 网格边长（1 = 单张 depth.png，4 = depth_atlas.png 4x4）
+dframe_last = -1         -- 上次写进 shader 的帧号（16 帧深度图逐帧切，见 §12.15.12）
+PARALLAX_TICKS = 48      -- yaw 摆动周期（tick）；60fps 下 0.8s 一个来回
+PARALLAX_STEP = 1 / 4    -- yaw 量化步长：只写变化的单位（省跨桥），0.125 肉眼看不出来
 cam = nil
 shake_tick = -999
 zoom_tick = -999
@@ -106,6 +116,8 @@ bp_nodes, bp_xy, bp_n = {}, {}, 0        -- 位置（Vector2 平铺）
 bf_nodes, bf_vals, bf_n = {}, {}, 0      -- 帧号（int）
 bh_nodes, bh_xy, bh_n = {}, {}, 0        -- 血条宽度（Vector2 平铺）
 bs_mats, bs_vals, bs_n = {}, {}, 0       -- 闪白（set_shader_parameter）
+by_mats, by_vals, by_n = {}, {}, 0       -- 视差 yaw（同一条 bulk.set_shader 通道，另一批参数名）
+bd_mats, bd_vals, bd_n = {}, {}, 0       -- 视差 dframe（16 帧深度图逐帧切；全单位同值）
 
 pending_shots = {}
 pending_quit = false
@@ -303,7 +315,7 @@ function _build_scene()
 	cam.make_current()
 
 	flash_shader = gs.new("Shader")
-	flash_shader.code = FLASH_SHADER
+	flash_shader.code = parallax_on and PARALLAX_SHADER or FLASH_SHADER
 
 	board = gs.new("TileMapLayer")
 	board.name = "Board"
@@ -453,6 +465,13 @@ function _get_unit_node(id)
 	local mat = gs.new("ShaderMaterial")
 	mat.shader = flash_shader
 	mat.set_shader_parameter("flash", 0.0)
+	if parallax_on then
+		mat.set_shader_parameter("depth_tex", depth_tex)
+		mat.set_shader_parameter("yaw", 0.0)
+		mat.set_shader_parameter("strength", 0.08)
+		mat.set_shader_parameter("dframe", 0.0)
+		mat.set_shader_parameter("dgrid", gs.Vector2(depth_grid, depth_grid))
+	end
 	spr.material = mat
 	spr.play("default")
 	spr.pause()
@@ -517,7 +536,7 @@ function sync_view()
 
 	-- 2) 单位投影：先算（纯 Lua、不碰引擎）→ 再走批量通道一次写完
 	--    （值没变就不进批量列表：脏值缓存 + gs.bulk 合并跨桥调用）
-	bp_n, bf_n, bh_n, bs_n = 0, 0, 0, 0
+	bp_n, bf_n, bh_n, bs_n, by_n = 0, 0, 0, 0, 0
 	local ntex = math.max(1, #tex)
 	local fr = math.floor(tick / 8) % ntex
 	for i = 1, #units do
@@ -565,6 +584,18 @@ function sync_view()
 			bs_vals[k] = fl
 			last.fl = fl
 		end
+		if parallax_on then
+			-- 相位按 id（纯函数，确定性）；量化到 1/8 步 → 只有变了的单位才写
+			local ph = (id % 8) * (TAU / 8)
+			local yw = math.floor(math.sin(TAU * tick / PARALLAX_TICKS + ph) / PARALLAX_STEP + 0.5) * PARALLAX_STEP
+			if last.yw ~= yw then
+				local k = by_n + 1
+				by_n = k
+				by_mats[k] = nd.mat
+				by_vals[k] = yw
+				last.yw = yw
+			end
+		end
 		local hp = (u.hp or 0) / math.max(1.0, u.max or 1)
 		local hw = 28.0 * clampf(hp, 0.0, 1.0)
 		if last.hw ~= hw then
@@ -580,6 +611,22 @@ function sync_view()
 	if bf_n > 0 then gs.bulk.set_num(bf_nodes, "frame", bf_vals, bf_n) end
 	if bh_n > 0 then gs.bulk.set_vec2(bh_nodes, "size", bh_xy, bh_n) end
 	if bs_n > 0 then gs.bulk.set_shader(bs_mats, "flash", bs_vals, bs_n) end
+	if by_n > 0 then gs.bulk.set_shader(by_mats, "yaw", by_vals, by_n) end
+	if parallax_on and dframe_last ~= fr then
+		-- 深度图按帧切（16 帧 atlas）：fr 变了才写一次，全单位同值
+		dframe_last = fr
+		for i = 1, #units do
+			local nd = unit_nodes[math.floor(units[i].id)]
+			if nd ~= nil then
+				local k = bd_n + 1
+				bd_n = k
+				bd_mats[k] = nd.mat
+				bd_vals[k] = fr
+			end
+		end
+		if bd_n > 0 then gs.bulk.set_shader(bd_mats, "dframe", bd_vals, bd_n) end
+		bd_n = 0
+	end
 
 	-- 3) 玩家本体/光晕/选中环
 	if st.player then
@@ -962,12 +1009,30 @@ function _ready()
 	if atk_loaded > 0 then
 		atk_frames = _make_frames_of(atk_tex, false)
 	end
+	-- 深度图（路线① 2.5D 视差）：拿不到就整段关掉（parallax_on=false → 老闪白 shader）
+	if os.getenv("ISO_PARALLAX") ~= "0" then
+		local dimg = gs.new("Image")
+		-- 优先 16 帧深度 atlas（4x4，逐帧对齐姿势）；没有就退回单张 depth.png
+		if dimg.load(ps.globalize_path("res://assets/knight_walk16/depth_atlas.png")) == 0 then
+			depth_tex = gs.new("ImageTexture")
+			depth_tex.set_image(dimg)
+			depth_grid = 4
+			parallax_on = true
+		elseif dimg.load(ps.globalize_path("res://assets/knight_walk16/depth.png")) == 0 then
+			depth_tex = gs.new("ImageTexture")
+			depth_tex.set_image(dimg)
+			depth_grid = 1
+			parallax_on = true
+		end
+	end
 	_build_scene()
 	gs.connect(gs.singleton("RenderingServer"), "frame_post_draw", _on_post_draw)
 	local nsteps = 0
 	for _ in pairs(steps_by_tick) do
 		nsteps = nsteps + 1
 	end
-	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s", total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src)))
+	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s parallax=%s",
+		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src),
+		parallax_on and ("on/" .. depth_grid .. "x" .. depth_grid) or "off"))
 	print("[boot] total=" .. tostring(math.floor((os.clock()-_b0)*1000)) .. "ms")
 end

@@ -261,7 +261,7 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 | 步 | 命令 | 判据（agent 读这个） |
 |---|---|---|
-| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图脚本**已迁进仓库** `tools/img_nano.sh`，密钥 `~/.env: APIMART_API_KEY`；也可 `./tools/img_nano.sh "<prompt>" --ref …` 单独出图；**`--out` 必须给绝对路径**，它原样打印路径，相对路径会让 `asset.lua` 认不出产物） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
+| **1 出表** | `luajit tests/asset.lua gen --name <N> --prompt "<4x4 重绘提示词>" --ref <锁形象参考图> --res 1K --out out/asset_<N>`（出图客户端**已迁进仓库**：`tools/apimart.lua`（**LuaJIT FFI + libcurl**，提交/轮询/下载一条命令；`tests/asset.lua` 默认走它，`ASSET_NANO_SH=tools/img_nano.sh` 可回退老 sh）；密钥 `~/.env: APIMART_API_KEY`；也可 `luajit tools/apimart.lua image --prompt "…" --ref …` 单独出图；**`--out` 必须给绝对路径**，它原样打印路径，相对路径会让 `asset.lua` 认不出产物） | `ASSET {"ok":true,"step":"done","gen_sec":…,"sheet":…}`（34–58s，1024²） |
 | **2 看图** | `read` 那张 sheet png（或 `tests/movie.lua` 的 `thumbs.png`） | **门禁不看语义**：同角色、帧序、动作对不对只有眼睛能判——必做，不能省 |
 | **3 门禁** | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 cell=96x160 opaque_med=…% opaque_min=…% motion=…` |
 | **4 入库** | `luajit tests/asset.lua install <srcdir> --dest godot/assets/<角色><动作>16` | `ASSET {"ok":true,"step":"install","frames":16,"gate":"SLICE CHECK PASS …"}` |
@@ -282,8 +282,13 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 - **门禁全是几何/统计，不校验语义**（已知盲区）：换 16 个不同角色也能 PASS。所以第 2 步看图不能省。
   已量过、**还没进门禁**的候选判据：**帧序光滑性**＝「相邻帧平均差 / 随机帧对平均差」，实测正常 0.64–0.94、
   打乱帧序 1.08 → 阈值 ≤1.0 能抓住「帧序乱了」（配一个 `shuffle` 坏夹具即可自证）。同角色一致性还没判据。
-- **切片走 C**（`native/slice.c` + `godot/ffi_native.lua`，ABI=2）：白底抠透明 + 包围盒 + 统一缩放 + alpha 加权双线性；
-  4096²=16M 像素在 Lua 要几秒。`./native/build.sh` 重编。
+> **路线②（AI 视频 → 精灵表）**：`luajit tools/vid2sprite.lua <video.mp4|frames_dir> --out out/asset_<名>
+> [--frames 16 --cell 96x96 --min-diff 0.6 --install godot/assets/<名>16]` → 一行
+> `VID2SPRITE {"ok":true,…,"gate":"SLICE CHECK PASS …"}`。纯数值活在 `native/vidsprite.c`
+> （libpng，ABI=3），Lua 只做参数/ffmpeg/meta.json/调门禁。**别再用 Python 做素材热计算**。
+
+- **切片走 C**（`native/slice.c` + `godot/ffi_native.lua`，ABI=3）：白底抠透明 + 包围盒 + 统一缩放 + alpha 加权双线性；
+  4096²=16M 像素在 Lua 要几秒。`./native/build.sh` 重编（链接 `-lm -lpng -lz`）。
 - **仓库根的 16 个 GIF 只是参照语料**（512×512×16 帧、**没有 alpha**，白底烤进图里）：抽帧对比可以
   （PIL `im.seek(i)` 拼 4×4 表，或按「不是白底」取前景算 IoU），但新素材是 Nano 重出的**新形象**，
   GIF 不能当 golden。

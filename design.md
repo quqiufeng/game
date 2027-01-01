@@ -945,3 +945,353 @@ sim 已有的 `ult`/`whirl` 事件决定，投影层只负责「放哪 16 帧」
 - **还差的**：① 拐点在「肩」的手感（现在整条臂刚性转，肘不弯——要弯得把前臂拆成单独一块，拆件图里
   两臂是「上臂+前臂」画在一起的）；② 比例偏小（S=0.0625 → 整身 120px，游戏里单位是 32×53，`S` 调大即可）；
   ③ 还没接进 `main.lua`（现在只在探针里）。**结论：这条线能走**，但要不要拿它替帧动画是另一个决定。
+
+#### 12.15.3 「人看不见 / 右臂是空的」两条实测修复（2026-12-31）
+
+用户看 demo 的两条反馈都指向同一处：**rig 摆得不对**，不是素材问题。
+
+1. **「没有人」= 比例太小**：原来 `S=0.0625` → 整身只有 120px（画面高 360 的 1/3），缩略图里
+   几乎看不见。改成按画面反算：`FIT=true` → `S=(H*0.84)/(torso.th+head.th+leg.th)=0.1578`，
+   整身 302px；**髋的位置也要跟着算**：`root.position.y = H*0.96 - leg_h`（腿从髋往下长，
+   髋不提上去脚就插到画面外）。
+2. **「右手臂是空的」= 肩没接上躯干的洞**：`torso.png` 左下角有一块**近黑的圆孔**（装甲肩洞，
+   量出来占 `x 0.050..0.291 / y 0.126..0.358`，质心 `(0.167, 0.243)`）。原来肩挂在
+   `torso_w*0.26 / torso_h*0.72` 的猜位置上 → 肩球和洞错开，看着像一只空袖子。
+   正确做法：**肩骨放在洞的质心**（`sock = (0.167-0.5)*torso_w, (0.243-1)*torso_h`），
+   **arm 的枢轴 = 肩球圆心**（`arm_a {0.50,0.15}` / `arm_b {0.15,0.44}`）→ 转多少度球都在洞里；
+   **叠放顺序**把近臂放最后画（盖住洞）、远臂在躯干前先画。
+3. 量法（可复用）：部件 PNG 里 `alpha>200 且 max(r,g,b)<55` 的像素做连通域 → 最大 blob 的 bbox/质心
+   就是「洞/孔」这类关节窝的位置。别用眼睛估比例，估不准。
+
+#### 12.15.4 Gemini 问来的「披甲角色骨骼动画」标准做法（2026-12-31）
+
+问 google AI（gemini.google.com/app）：「Godot 4.8 里用 Skeleton2D/Bone2D 做披甲骑士 cutout，肩洞错位
++ 肘不能弯怎么解」。结论（按它的原话整理）：
+
+1. **拆件粒度 11–14 块，不是 6 块**——按**渲染层级**拆，不按解剖凑：
+   头/躯干组（helmet、torso 完整轮廓）、每臂 3 块（`upper_arm` 上臂甲 / `elbow_joint` 肘球 /
+   `forearm` 前臂+手）、每腿 3 块（`thigh` / `knee_joint` 膝球 / `shin_foot`）。
+   **上臂/前臂必须分开**（现在两臂画一张图 → 刚性甩，肘不弯就是这个原因）。
+2. **关节重叠量**：关节处留 **15%–25% 部件宽**（或 8–24px 出血）；**旋转轴心放关节几何中心**，
+   不是部件边缘（我们 12.15.3 把肩轴放肩球圆心，对上了）。
+3. **硬绑定 vs 权重**：**板甲一律单骨硬绑定**（多骨各拉 0.5 会把铠甲变橡皮泥，丢铁感）；
+   只有披风/腰带/内衬/锁子甲边缘用网格权重或 shader。`Skeleton2D + Polygon2D` 的写法：
+   `polygon.skeleton = NodePath("../Skeleton2D")`，编辑器 UV 面板先画网格再刷权重（硬绑定权重=1.0）。
+4. **肩洞错位治本：躯干底图不要挖空圆洞**——画**完整胸甲轮廓**；肩甲片独立挂肩骨，抬臂 >60° 时
+   用 `AnimationPlayer` 换 `z_index`（或换节点顺序）让肩甲盖住胸甲边缘，放下时让胸甲压肩甲后缘。
+   另一招：**端帽片（end-cap）** 上臂末端/前臂起点各多留一截圆弧并加密顶点；**双层叠片**（关节下垫
+   一层深色内衬/锁子甲）→ 即使露 1–2px 也像甲缝阴影，不像穿帮。
+5. **姿态护栏**：单骨极限角设上限；大动作（高举斩击）直接**换拆件变体**（另一套侧视肩甲贴图 /
+   `anim_flip` 镜像），比硬掰一张图稳。
+6. **不用纯骨骼时**：**混合方案最省事又好看**——骨骼只管大位移与关键姿态（`AnimationPlayer` 调
+   `rotation/position/scale/z_index` 关键帧），披风/发带用 shader 正弦或少量权重，
+   打击感/闪白/高光全放 CanvasItem shader；纯关键帧补间 + 顿帧对硬边板甲往往比生硬插值好看。
+   全网格蒙皮（Spine 式）对板甲**最不省事**（修权重成本 > 多拆 4–6 块）。
+
+#### 12.15.5 v2 十二块拆件 rig（2026-01-01，按 §12.15.4 重做，`godot/tests/rig_probe12.lua`）
+
+按 Gemini 的标准做法把「6 块 → 12 块」重出图 + 重搭，**两个老毛病都治好了**：
+
+- **出图**：`./tools/img_nano.sh "<12 块零件清单 prompt>" --ref out/rig_probe/nano/nano_20261231_230248_1.png
+  --size 1:1 --res 1K --out $PWD/out/rig_probe/v2/nano --prefix parts12`（34s，1024²）。
+  拆件：`helmet / torso / upper_a(upper_b) / forearm_a(forearm_b) / thigh_a(thigh_b) / shin_a(shin_b)
+  / shoulder_cap / belt_skirt` —— **上臂与前臂分开**、**独立肩甲片**、**腰带甲裙单独一块**。
+  连通域切块：1024² 上 12 个连通域（DS=2，面积阈 300），bbox 排序即上面 12 个名字。
+- **弯肘能做了**：`u_near`（上臂）→ 子骨 `f_near`（前臂），`f_near.rotation = -1.25*e` 单独转
+  → 前臂在肘那里折起来（t05–t09 能看到），不再整条铁臂刚性甩。
+- **「右臂空袖子」治好了**：`shoulder_cap` 独立挂 `cap` 骨、**放在躯干洞的实测中心**
+  （v2 的 `torso.png` 洞：`x 0.057..0.318 / y 0.187..0.530`，质心 `(0.184, 0.359)`；
+  torso 宽高比 0.835 → 相对髋 `(-0.264T, -0.641T)`），尺寸 `0.42T`（≥ 洞的 0.343T 才能盖满）；
+  `cap.rotation = -0.55*s` 跟着抬臂走。**肩球 + 肩甲片双层把洞盖死**。
+- **新的坑（`z_index`，必须记）**：`add_part` 都在所有骨建完后执行 → 多边形全成了各骨的「最后子节点」，
+  **绘制顺序和 RIG 表无关** → 躯干把肩甲片/近臂盖住（看着像「肩甲没画出来」）。修法：在建 polygon 时
+  `pg.z_index = seq`（seq = RIG 表下标），**别指望节点树顺序当叠放顺序**。
+- **整身尺度**：`T = H*0.84 / 2.90`（torso 1.0 + helmet 0.76 + thigh 0.52 + shin 0.62），
+  `root.y = H*0.96 - leg_h`（脚踩地）。T=104px、整身 302px。
+- 产物：`out/rig_probe/v2/swing16/{t00..t15.png, demo_sheet.png, demo.gif}`。
+- 仍待做：肘/膝球（现在靠图上自带的重叠，没有独立 `elbow_joint`）、抬臂>60° 的 `z_index` 切换
+  （现在固定顺序 + 肩甲片够大就盖住了）、接进 `main.lua`。
+
+#### 12.15.6 结论：骨骼 cutout 这条线**停掉**，帧动画仍是主线（2026-01-01，用户判定）
+
+用户看完 v2/v3 两版 cutout rig 的 demo 后的判定：**「反而是老方法出动态 gif 流畅」** ——
+Nano 16 帧表 → 切片 → `AnimatedSprite2D` 播 16 帧（`knight_walk16` / `knight_attack16`）那条老路
+的动作是**整身画的**，帧间连续、有重心与惯性；cutout 摆出来的是一堆零件的角度插值，再对的秤也僵。
+
+**为什么 cutout 在这套素材上不成立（实测，不是没调好）：**
+1. **拆件图是「按整身站姿」画的**，AI 不会给关节处留 15–25% 出血、也不会把肘/膝拆成
+   独立的球 → 大角度旋转必露缝（§12.15.4 的 Gemini 建议要的是「为骨骼专门画的拆件图」）。
+2. 每块零件是**侧面固定朝向**，转一下光/描边方向就反了，看着假。
+3. 关节链只能「整块刚性转」，没有权重变形 → 披甲角色的重量感全丢（板甲本来也不该用蒙皮）。
+4. 调参成本极高：v2→v3 为「比例不对」改了 **7 轮**（头浮空、腿瘦 1/3、前臂横画要 rot 90、
+   `z_index` 叠放、部件宽高比…），每轮都要渲染 16 帧 + 人眼比对。**收益 < 成本**。
+
+**决定**：帧动画（`nano 4x4 → slice → asset_check → AnimatedSprite2D`）是**唯一主线**，
+骨骼 cutout 不接进游戏；`godot/tests/rig_probe*.lua` 只作技术存档（证明过 Bone2D+Polygon2D 在
+Lua 桥上能跑、按 tick 设 rotation 是确定性的），**别再往它上面投时间**。
+
+**帧动画的下一步（要做动作就照这个）**：新动作 = `./tools/img_nano.sh "<动作 4x4 帧表 prompt>"
+--ref <锁形象的参考表> --res 1K` → `luajit tests/asset.lua install <dir> --dest godot/assets/<名>16`
+→ 投影层按 trace 的 `ev` 播（§12.14 挥剑就是这么接的）。一次 34–58s 拿 16 帧真动作，比调 rig 划算。
+
+#### 12.15.7 「AI 出动态素材」的 5 条路线（2026-01-01 问 Google AI/Gemini）
+
+用户问：AI 生成动态素材有哪些方法。Gemini 给的 5 条 + 工具 + 一致性技巧：
+
+| 路线 | 工具 | 流程 | 一致性技巧 |
+|---|---|---|---|
+| **① 图像模型出 4x4 帧表**（我们在用） | ComfyUI / Midjourney / Easy-Peasy.AI | 角色立绘或提示词 → 4x4 网格序列图 → 按格裁切 + 去底 + 打包图集 | **锁死参考图 + 固定种子**；图内画对齐标尺或按主体重心归一化裁切 |
+| ② 视频模型出动画 → 转精灵表 | Kling / Runway / 豆包 + Sprite Smithy / TexturePacker | **纯色或绿幕底**生成循环动作视频 → 抽帧 → 抠像去边 → 拼表 | **首尾帧传同一张立绘**控循环；**低运动幅度 + 同机位**提示词防漂移 |
+| ③ 骨骼 cutout | Spine / Live2D / Rive + AI 部件拆解（ComfyUI 分层 / SAM） | 先出分层四肢+头贴图 → 绑骨骼权重 → 曲线或动作迁移 | 把原画锚点拆成独立图层、**冻结关节遮挡边缘**（= 我们踩过的：AI 拆件不留出血） |
+| ④ 帧插值（关键帧补间） | RIFE / Flowframes / ComfyUI 补帧节点 | 先定少量关键帧（起跳/最高/落地）→ 插值补中间帧 → 抽帧对齐 | **只对同轮廓关键帧补帧**；高速挥砍/特效低插值权重防重影 |
+| ⑤ 3D 渲染转 2D | Blender（Toon/NPR 着色器）+ Tripo / Meshy（AI 建模） | 低模 + **正交相机** + 赛璐珞/像素着色器 → 渲多向序列帧导图集 | 固定焦距 / 光源方向 / 轮廓线宽，靠几何体天然消除跨帧抖动 |
+
+**对本项目的取舍**：主线仍走 ①（已跑通、34–58s/16 帧）。要加「新动作类型」时可试 ② ——
+**首尾帧同立绘 + 绿幕底 + 低运动幅度** 是循环的关键（帧表要 16 帧，视频抽帧后还要
+`slice.lua --check` 过素材门禁）；④ 只适合「已有少量关键帧想补顺滑」；③ 已实测否决（§12.15.6）；
+⑤ 是「角色要 360° 多朝向」时才划算的重投资。
+
+#### 12.15.8 路线②试跑：seedance 视频 → 精灵表（2026-01-01，跑通了）
+
+按 §12.15.7 的路线②真跑了一个新动作「格挡」：**结果能用，且动作是真动作（有重心位移 + 冲击星）**，
+16 帧 96×96。**整条链一条命令都不用改代码，纯 curl/ffmpeg/python**：
+
+1. **关键帧（绿幕底）**——还是 `tools/img_nano.sh`，只是 prompt 加「纯绿色背景 #00FF00」：
+   ```
+   ./tools/img_nano.sh "……侧面朝右站立，纯绿色背景（#00FF00 绿幕），双手在身前握剑横举格挡姿势，
+     脚踩地，粗黑描边卡通，角色居中全身入画、占画面高 70%，只有骑士一个" \
+     --ref godot/assets/knight_walk16/knight_0.png --size 1:1 --res 1K --out $PWD/out/vid_block/nano --prefix block_idle
+   ```
+   → `out/vid_block/idle_ref.png`（1024²，绿幕铺满，一键出对的姿势）。
+2. **拿图 URL**：nano 的产物存在 apimart 上，**任务 JSON 里就有公网 URL** ——
+   `jq -r '.data.result.images[0].url[0]' out/vid_block/nano/.last_<ts>.json`。
+3. **视频生成**（apimart `/v1/videos/generations`，模型 **`seedance-2.0-fast`**，4s / 1:1）：
+   ```json
+   {"model":"seedance-2.0-fast","image_urls":["<上一步那张图的 URL>"],
+    "prompt":"... holding a sword in a guard stance on pure green screen ... He blocks: a heavy blow pushes his sword back, leans backward then returns to guard. Static camera, no zoom, same size and position ...",
+    "duration":4,"aspect_ratio":"1:1"}
+   ```
+   轮询 `GET /v1/tasks/<task_id>` → `data.status=completed` → `.data.result.videos[0].url[0]` → 下载 mp4。
+   **坑**：`image_urls` **只认 http/https（或 asset://），data: base64 直接 400**
+   （"Only http/https URLs or asset:// private asset URLs are supported"）→ 必须走 nano 任务 JSON 里的 URL。
+   这次 ~140s 出片（estimated_time 100s），花费 3.424 credits（≈¥0.34/条，`cost:0.3424`）。
+4. **抽帧 + 抠幕 + 打包**（`ffmpeg -vf fps=8` 取 32 帧 → 隔一取 16）：
+   - 绿幕抠像：`key = G - max(R,B)`；`alpha = clip((40 - key)/40, 0, 1)`；
+     **去绿边** `G = min(G, max(R,B)+20)`（不做这步描边一圈绿）。
+   - 固定窗口裁切（相机静止 → 别按并集 bbox 裁，会把剑甩出框的帧拉进来）→ 96×96 格 → 4×4 表。
+5. **实测结论**：
+   - ✅ **动作比 rig 那种角度插值自然得多**（真人真帧），有踢地/后仰/回位；一次就出了「格挡 + 冲击星」。
+   - ⚠️ **剑会出框**（帧 bbox `x0 0..112 / y0 0..56`：挥手时剑尖/剑身被画框切掉）→ prompt 要
+     「角色小一点、留出挥剑空间」或出 16:9 再裁。
+   - ⚠️ **特效会被烤进帧里**（中间的黄色冲击星是模型自己加的）——想要干净动作要在 prompt 里
+     明说「no effects, no impact flash, no text」，或者接受它当 VFX。
+   - ⚠️ **格子是正方形 96×96**，和现有 `knight_walk16` 的 `96×160` 不一致 → 接进游戏前要统一 cell
+     （或者按各自动作单独建 SpriteFrames，不改 cell 也能用）。
+   - ⚠️ 帧数/时长固定（4s≈24fps≈97 帧），要 16 帧就 `fps=8` 再隔一取；循环要看动作本身是不是闭环
+     （这次是「格挡→被打退→回位」，首尾帧姿态一致，能循环）。
+   产物：`out/vid_block/{idle_ref.png, block.mp4, frames/f*.png, block16.png, block.gif}`。
+
+#### 12.15.9 路线②「格挡」素材已入库：`godot/assets/knight_block16`（2026-01-01，用户验过「效果可以」）
+
+**结果**：16 帧 96×96，`SLICE CHECK PASS frames=16 cell=96x96 opaque_med=34.1% opaque_min=27.0% motion=22.35`
+（`luajit tests/slice.lua --check godot/assets/knight_block16`）。**还没接进投影层**（sim 没有「格挡」事件，
+硬接就要改玩法 → 违反 §2/§9「不许改玩法」；等有对应 `ev` 再接）。
+
+**从视频到过门禁的完整做法（踩了两个坑，记下来）**：
+1. 抽**全片 97 帧**（`ffmpeg -i block.mp4 out/vid_block/all/a%03d.png`，24fps），**不要按 fps=8 固定采样**——
+   固定采样会取到动作首尾的「静止站姿」帧，门禁的 `motion >= 0.5`（相邻帧平均差）直接红 4 项。
+2. 抠绿幕 key：`key = G - max(R,B)`；`alpha = clip((40-key)/40, 0, 1)`；**去绿边** `G = min(G, max(R,B)+20)`。
+3. **脚底对齐**：量每帧 alpha>8 的最低行，竖直平移到统一基线（`base=951`，留 8px 底边），
+   再缩到 96×96 → 门禁的「脚底极差 ≤ 1px」过。
+4. **挑 16 帧要挑动作段**：相邻帧平均差剖面显示动作在 **第 16..74 帧**（前后各 ~16 帧是静止站姿）；
+   `picks = linspace(16, 74, 16) = [16,20,24,28,31,35,39,43,47,51,55,59,62,66,70,74]`，
+   相邻差最小 1.61 → 门禁 motion 层绿。
+5. `luajit tests/asset.lua install out/asset_knight_block --dest godot/assets/knight_block16` → 过门禁并落 meta.json
+   （meta 里记了 seedance 的 task_id/seed/credits/picks/抠像参数，可回源）。
+
+**已知瑕疵（可接受，用户已验）**：剑尖/冲击星有几帧被画框切掉（视频原画面就切了）；cell 是 96×96
+（不是 `knight_walk16`/`knight_attack16` 的 96×160）→ 接进投影层时要按动作单独建 SpriteFrames 并按 96 缩放。
+
+#### 12.15.10 路线②脚本化：`tools/vid2sprite.lua` + `native/vidsprite.c`（2026-01-01）
+
+**纯数值活在 C，入口是 LuaJIT**（和 `slice.c` 同一条路，项目里不再用 Python 做素材热计算：
+一帧 960² = 0.9M 像素、97 帧逐像素抠幕/缩放/帧差，Python+Pillow 要 10.6s，C 内核 2.6s）：
+
+```bash
+luajit tools/vid2sprite.lua out/vid_block/block.mp4 --out out/asset_knight_block \
+    [--name knight_blk] [--frames 16] [--cell 96x96] [--min-diff 0.6] \
+    [--seg-thresh 1.0] [--pad 8] [--install godot/assets/knight_block16]
+```
+输出一行 JSON：`VID2SPRITE {"ok":true,"dir":…,"frames":16,"segment":[17,62],"picks":[…],
+"min_adj_diff":5.58,"keyed":true,"gate":"SLICE CHECK PASS …"}`（退出码 0/1/2/3）。
+
+**分工**：
+- `tools/vid2sprite.lua`：参数解析、`ffmpeg` 抽全帧（`<out>/all/a%04d.png`）、调 C 内核、
+  写 `meta.json`（要 `os.time()`，C 里不许读时间）、跑 `tests/slice.lua --check`、
+  `--install` 再跑 `tests/asset.lua install --dest`；
+- `native/vidsprite.c` → `game_vid2sprite(frames_dir, out_dir, name, want, cw, ch, cols, rows,
+  min_diff, seg_thresh, pad, out_i, out_d)`（FFI 声明在 `godot/ffi_native.lua`，ABI 现为 **3**）：
+  读全帧 PNG（系统 **libpng** 简化 API `png_image`，链接加 `-lpng -lz`）→ 四角判绿幕
+  （`g-max(r,b) > 30` 才抠）→ 抠幕 `alpha=clip((40-(G-max(R,B)))/40,0,1)` + 去绿边
+  `G=min(G,max(R,B)+20)` → box 平均缩到 cell（**alpha 预乘**，别让描边渗色）→ 脚底行
+  竖直平移到统一基线（`max(foot)+pad*cw/sh`）→ 相邻帧差剖面（`cell_diff` = 整格 RGBA 平均绝对差，
+  RGBA 四通道都算，和 Python 版的 `|a-b|.mean()` 不是一回事，数值会小些但判据一致）→ 取最长
+  连段（`>= seg_thresh`，≤3 帧空洞并入）→ 段内等距挑 N 帧，相邻差 `< min_diff` 就 ±1..5 挪到第一个
+  达标帧 → 写 `<name>_k.png` / `sheet.png`（cols×rows 预览）/ `manifest.json`。
+- 数值纪律：不开 `-ffast-math`、不 `rand`、不读时间 → 同输入逐字节同输出。
+
+**为什么不是「fps=8 固定采样」**：固定采样抽到动作首尾的静止站姿帧 → 门禁 `motion >= 0.5` 红。
+必须按帧差剖面找动作段再挑帧。**权重系数**：`vidsprite` 的 alpha 用 box 平均后乘到四通道，
+`min_adj_diff` 因此比 Pillow/LANCZOS 版小（5.58 vs 6.72），`opaque_med` 32.5% vs 32.7%——两版
+目视一致（`out/asset_blk2/preview.png`），门禁都 PASS。
+
+**以后加新动作就三步**：`img_nano.sh` 出绿幕关键帧 → apimart `videos/generations` 出 mp4 →
+`luajit tools/vid2sprite.lua <mp4> --out out/asset_<名字> --install godot/assets/<名字>16`。
+
+#### 12.15.11 路线① 2.5D 视差（单图 + 深度图 → shader，2027-01-01）
+
+**要解决的事**：一张静态精灵怎么「稍微动/转一点」。不建真 3D 模型，只估一张深度图，
+在 canvas_item shader 里按深度横向位移 UV —— 成本最低、画风零损失，但只能 ±15~25°（转不到 180°，
+要真转身只有路线② image-to-3D）。
+
+**两步、两条命令**（1 = 模型推理，只能 Python；2 = 渲染，走引擎）：
+
+```bash
+# 1) 深度图（Depth Anything V2 Small，384px 级，3080 上一张 ~1s）
+luajit tools/depthmap.lua godot/assets/knight_walk16/knight_0.png --out out/depth_knight
+#   → DEPTHMAP {"ok":true,"n":1,"out_dir":…,"model":"depth-anything/Depth-Anything-V2-Small-hf"}
+#   venv 用 /data/venv（torch 2.6+cu126, CUDA 可用）；换解释器用 DEPTH_PY=…
+#   注意：tools/depthmap.lua 必须给 --out 绝对路径或相对仓库根（内部 abs() 补齐）
+
+# 2) 视差探针（canvas_item shader，出 N=5 帧 yaw=-1..1）
+PARALLAX_IMG=$PWD/godot/assets/knight_walk16/knight_0.png \
+PARALLAX_DEPTH=$PWD/out/depth_knight/knight_0_depth.png \
+PARALLAX_OUT=$PWD/out/parallax_probe [PARALLAX_STRENGTH=0.10] \
+~/iso_gen/godot/godot-4.8-stable/bin/godot.linuxbsd.editor.x86_64 \
+    --path godot --script res://tests/parallax_probe.lua
+#   → 一行 PARALLAX {"ok":true,"out":…,"frames":5,…}
+```
+
+**shader 公式**（`godot/tests/parallax_probe.lua` 里的 SHADER）：
+`d = depth(uv).r - 0.5`（白=近），`src.x = uv.x - d * yaw * strength`，越界按 smoothstep 淡出，
+再拿深度做一点假明暗 `mix(0.82, 1.12, depth)`。`strength=0.10` 是实测肉眼可见又不撕裂的值
+（0.06 太弱）。
+
+**实测**（96×160 行走第 0 帧 + Depth Anything V2 Small）：
+`y0 vs y4: mean=0.660 changed_frac=0.0442 peak=229`（极角帧确实动了）；
+`out/parallax_probe/grid_zoom.png` 五帧并排目视 = 头/羽饰/手臂有轻微视差错位，能看出体积。
+
+**已知局限（别高估它）**：
+- Depth Anything 在小尺寸精灵上给的是**软团块**（羽饰只有淡淡的层次），所以位移幅度小；
+  要更硬的层次得先放大到 384+ 再估深度，或改用分层（拆件）路线。
+- 只有 `uv.x` 位移（水平视差），没有遮挡补全 → 转太大就露边；`strength > 0.15` 会出现拉伸条纹。
+- **还没接进 `godot/main.lua` 投影层**（这是探针，判据在 `out/parallax_probe/`）；
+  真接进去要按 §2 的纪律：dirty 判断 + `gs.bulk.set_shader`，且不能改 sim_hash。
+
+**视差 demo（2027-01-01 补）**：探针加了两个环境变量做动画 —— `PARALLAX_N=16`（帧数）、
+`PARALLAX_WAVE=1`（`yaw = sin(2πi/N)` 来回摆动，不 WAVE 时是 -1→1 线性）。走一遍：
+`PARALLAX_STRENGTH=0.12 PARALLAX_N=16 PARALLAX_WAVE=1` → 16 帧 `out/parallax_gif/y*.png`
+→ 裁到精灵 bbox 放大 2× 后 `ffmpeg -framerate 10 -vf split/palettegen+paletteuse` 出
+`out/parallax_probe/demo.gif`（770K，392×576，10fps 循环）。静帧对照 `out/parallax_probe/compare.png`（左原图/右视差帧）。
+
+**坑**：探针画布必须 **640×360**（`godot/project.godot` 的 viewport 尺寸）——写成 320×320
+时 `get_texture().get_image()` 出的图 640×360、精灵只占左上角一块，右边是灰边（不是 bug）。
+
+#### 12.15.12 视差接进投影层（`godot/main.lua`，2027-01-01）
+
+**做了什么**：把路线① 的视差接进真游戏（不是探针）——每个单位一个 `ShaderMaterial` 同时管
+**受击闪白 + 视差**（一张 canvas_item 只能挂一个 material，必须合成一个 shader）。
+- `PARALLAX_SHADER`（`godot/main.lua` 顶部）：`flash` 之后加 `depth_tex / yaw / strength` 三个 uniform，
+  `src.x = UV.x - (depth(UV).r-0.5) * yaw * strength`。深度图缺失或 `ISO_PARALLAX=0` →
+  `parallax_on=false`，`flash_shader.code` 用老的 `FLASH_SHADER`（**可回退**，画面与改前一致）。
+- 深度图放 `godot/assets/knight_walk16/depth.png`（96×160，16 帧估出后取第 0 帧那份；
+  16 帧深度图存 `out/depth_walk16/`，逐帧深度互变 mean=20.3，和精灵互变 24.8 同量级）。
+- `yaw` 由 tick 推（`sin(2π*tick/48 + 相位)`，相位 = `id % 8` 各不同步），**纯表现量**：
+  不改 sim_hash、不碰玩法；量化到 `1/4` 步长（`PARALLAX_STEP=1/4`）后 dirty 才写。
+- 写回走**同一条 `gs.bulk.set_shader` 通道**（`by_mats/by_vals/by_n`，另一批参数名 `"yaw"`），
+  每帧纯 Lua 算完 → 批量提交，符合 AGENTS §2 的纪律。
+
+**量了再改（bench stress，2001 帧 × 40 单位）**：
+
+| 档 | frame_avg | loop_avg | draw_avg |
+|---|---|---|---|
+| 改前（pre） | 577.4us | 230.4 | 568.5 |
+| 改后 `PARALLAX_STEP=1/8` | 597~612us | 258~262 | 589~603 |
+| 改后 `PARALLAX_STEP=1/4` | **567.7us** | 238.0 | 559.0 |
+| `ISO_PARALLAX=0`（回退） | 556.1us | 225.7 | 547.3 |
+
+→ 量化步长 1/8 每帧多写 ~40 次参数（+20us），1/4 降到 ~+8us loop（在 run 间 ±5% 噪声内）。
+**结论：step 取 1/4**。回退档（`ISO_PARALLAX=0`）比改前还低一点 → 没有回归。
+
+**门禁**：`gate --name demo2` → `ok=true failed_gate=null`，
+`motion mean=1.159 peak=172 changed=0.0296 | ssim=0.9984 phash_hd=0 roi_hud=1.0000 roi_board=0.9982`；
+`tests/selftest.lua` → `SELFTEST PASS`。
+
+**游戏内 demo**：`luajit tests/movie.lua "right:60;pick;wait:60;ult;whirl;wait:120;pick;ult;wait:120" out/mov_par3 12`
+→ 361 帧；按单位 bbox 裁 `(380,150)-(510,320)` 放大 3× → `ffmpeg -framerate 16` 出
+`out/mov_par3/parallax_ingame.gif`（210 帧，单位走路+挥剑，羽饰/头盔有轻微视差）。
+
+**坑**：
+- 一张 canvas_item **只能挂一个 ShaderMaterial** → 闪白和视差必须合进一个 shader，别想着加第二个 material。
+- 深度图一张只对应一帧的姿势；换动作（挥剑/格挡）要用各自的深度图，否则位移会错位。
+  当前只给行走帧绑了一张（共用），够看效果；要精确得按 `frame` 切深度图（uniform 换成 atlas + uv 偏移）。
+
+#### 12.15.13 视差深度图逐帧切（16 帧 atlas，2027-01-01）
+
+**问题**（§12.15.12 的尾巴）：之前一张 `depth.png`（行走第 0 帧的深度）被所有帧共用 →
+挥剑/格挡时深度图与姿势不对应，位移错位。
+
+**做法**：16 帧深度图拼成 4×4 atlas（每格 96×160 → 384×640），shader 按 `dframe` 选格：
+
+```glsl
+vec2 cell = vec2(mod(dframe, dgrid.x), floor(dframe / dgrid.x));
+float d = texture(depth_tex, (cell + UV) / dgrid).r - 0.5;
+```
+- 建 atlas：`godot --headless --path godot --script res://tests/mk_depth_atlas.lua`
+  → `ATLAS {"ok":true,"n":16,"cell":[96,160],"grid":[4,4],"size":[384,640]}`
+  → 产物 `godot/assets/knight_walk16/depth_atlas.png`（84K；源 16 张在 `godot/assets/knight_walk16/depth/`，
+  `tools/depthmap.lua` 出的在 `out/depth_walk16/`）。
+- `godot/main.lua`：`depth_grid=4`（载入时优先 `depth_atlas.png`，读不到退回单张 `depth.png` → grid=1）；
+  `dframe` 随 walk 帧号 `fr` 变，**全单位同值** → 只在 `fr` 变时批量写一次
+  （`gs.bulk.set_shader(bd_mats, "dframe", …)`，`bd_n` 用完即清，不占每帧成本）。
+- 回退链还在：无 atlas → 单张 `depth.png`；无深度图或 `ISO_PARALLAX=0` → 老 `FLASH_SHADER`。
+
+**实测**：bench stress 2001 帧×40 单位 `frame_avg=578.6us loop_avg=238.1`（和 §12.15.12 的
+567.7/238.0 同档，逐帧切深度图没有额外成本——fr 变才写一次）；
+`gate --name demo2` → `ok=true`，`ssim=0.9986 phash_hd=0`，日志 `parallax=on/4x4`。
+
+**坑（踩了 10 分钟的那个）**：`Image` 是 **refcounted**，`gs.new("Image")` 拿到实例后不能靠
+`atlas.create(w,h,…)` 建像素缓冲 —— `create` 是**静态工厂**，在实例上调用静默失败（`get_width()=0`
+→ `blit_rect` 报 `Condition "dsize == 0" is true`）。正确写法：
+`gs.static("Image", "create", w, h, false, fmt)`（`_make_tileset` 里就是这么写的）。
+
+#### 12.15.14 apimart API 客户端（LuaJIT FFI + libcurl，2027-01-01）
+
+**做了什么**：把原来靠 `curl` + `jq` 拼字符串的 `tools/img_nano.sh` 换成**纯 Lua 客户端**
+`tools/apimart.lua`（`ffi.load("libcurl.so.4")` + `curl_easy_setopt/perform/slist`，
+JSON 用仓库自带 `sim/game/json.lua`，base64 参考图自己写），一条命令走完 提交 → 轮询 → 下载：
+
+```bash
+luajit tools/apimart.lua balance                # 余额
+luajit tools/apimart.lua task <task_id>         # 任务详情
+luajit tools/apimart.lua get  /balance          # 任意 GET  /v1<path>
+luajit tools/apimart.lua post /path '<json>'    # 任意 POST /v1<path>（@file 也行）
+luajit tools/apimart.lua image --prompt "…" [--ref a.png…] [--model …] [--size 1:1] [--res 1K] [--n 1] [--out DIR] [--prefix N]
+luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image URL…] [--duration 4] [--aspect 1:1] [--out DIR]
+```
+接口地址（docs.apimart.ai/en 查的）：`POST /v1/images/generations` / `POST /v1/videos/generations`
+提交 → `data[0].task_id`；`GET /v1/tasks/<id>` 轮询到 `data.status=completed` →
+`data.result.images[].url[]` 或 `data.result.videos[].url[]` 下载。鉴权 `Authorization: Bearer <APIMART_API_KEY>`
+（key 从环境变量或 `~/.env` 自动读）。`tests/asset.lua gen` 默认改走它，`ASSET_NANO_SH=tools/img_nano.sh` 回退老 sh。
+
+**实测**：
+- `luajit tools/apimart.lua balance` → `{"remain_balance":-1,"success":true,"unlimited_quota":true,"used_credits":41.7}`
+- `image --prompt "…黑猫图标…" --out out/apimart_test` → 任务 pending→completed 一次通过，落 1024² PNG
+  （task cost 0.0305 credits）；带 `--ref`（base64 data URL）再出一张也通过。
+- `luajit tests/asset.lua gen --name cattest --prompt "<4x4 表>" --res 1K` →
+  `ASSET {"ok":true,"step":"done","gen_sec":19,"sheet":"out/asset_cattest/nano/cattest_…png"}`（19s）。
+
+**坑（必读）**：`curl_easy_setopt` 是 **C 可变参**函数，LuaJIT 传数字默认按 `double`（C 可变参的默认提升）→
+被 `va_arg(long)` 读成垃圾。表现：`POSTFIELDSIZE` 传成 0 → 服务端 `unexpected end of JSON input`（400），
+`curl_easy_perform` 返回 `rc=nil`（`ffi.cdef` 里把 `CURLcode` 写成 `void` 就看不到返回码 —— 要写 `int`）。
+**数值参数一律 `ffi.cast("long", v)`，字符串 `ffi.cast("const char *", s)`**，写两个小包装 `set_long/set_ptr`。

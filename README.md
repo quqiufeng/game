@@ -28,6 +28,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | `luajit tests/caps.lua [--json] [--only 名字]` | **引擎能力探针**（27 项真跑，要有 DISPLAY）：shader/2D 光照遮挡/Camera2D/音频总线/物理/寻路/GUI/i18n/网络…；`pass=25 fail=0 na=2`（na=本机缺设备：TTS 无 speech-dispatcher、无 MIDI） |
 | `luajit tests/asset.lua gen --name N --prompt "…" --ref <png> --res 1K` | **素材**：出 4×4 角色表（Nano）→ 切片 → 素材门禁 → `meta.json`（溯源：prompt/refs/sheet sha256） |
 | `luajit tests/asset.lua install <srcdir> --dest godot/assets/<d>` | 切片成品装进游戏目录（拷帧 + manifest + 继承 meta + **立刻对目标跑素材门禁**）；`--dest` 必填（动作名≠目录名） |
+| `luajit tools/apimart.lua {image\|video\|task\|get\|post\|balance}` | **apimart.ai API 客户端**（LuaJIT FFI + libcurl，纯 Lua 不 fork curl/jq）：`image --prompt … [--ref png…] [--size] [--res] [--n] [--out]` 出图、`video --prompt … --model seedance-2.0-fast [--image URL]` 出视频、`task <id>` 查任务、`balance` 查余额。**API 文档：https://docs.apimart.ai/cn**（英文版 `/en`），密钥 `~/.env: APIMART_API_KEY` |
 | `luajit tests/slice.lua <sheet.png> … / --check <dir>` | **切片 + 素材门禁**：白底抠透明/统一缩放/脚底对齐；门禁 5 条判据（帧数·尺寸·非空白·相邻帧有变化·脚底对齐），坏夹具自证 `godot/tests/asset_mutate.lua` |
 | `luajit tests/editor.lua "<ops>"` | 编辑器 agent（无界面编辑器：开场景/看树/改属性/存盘） |
 | `luajit tests/live.lua out/live` | 互动模式端到端自测（外部进程发 `key/act/shot` → 引擎跑真回合 → 回放同 hash） |
@@ -160,7 +161,7 @@ luajit tests/asset.lua meta  out/asset_knight     # 溯源：prompt / refs sha25
 
 | 步 | 干什么 | 实测 |
 |---|---|---|
-| 1 出表 | `tools/img_nano.sh "<prompt>" --ref <png>… --size 1:1 --res 1K --n 1`（已迁进仓库） | 34s，1024²，16 个走姿**同一角色** |
+| 1 出表 | `luajit tools/apimart.lua image --prompt "<prompt>" --ref <png>… --size 1:1 --res 1K --n 1`（FFI+libcurl；老 `tools/img_nano.sh` 可回退 `ASSET_NANO_SH=`） | 19–34s，1024²，16 个走姿**同一角色** |
 | 2 切片 | `luajit tests/slice.lua <sheet.png> [--cell 96x160 --pad 4 --bg 238 --out DIR --name N]` | `SLICE OK … scale=0.5854`（白底抠透明、统一缩放、脚底对齐、水平居中） |
 | 3 门禁 | `luajit tests/slice.lua --check <dir>` | `SLICE CHECK PASS frames=16 opaque_min=45.7% motion=17.17` |
 | 4 回源 | `out/…/meta.json` | prompt / model / refs{sha256} / sheet{sha256} / slice 参数 |
@@ -177,6 +178,29 @@ luajit tests/asset.lua meta  out/asset_knight     # 溯源：prompt / refs sha25
 
 两条顺序**别搞反**：受控动作（走 / 攻击 / 大招）= 动画定姿势 → 4×4 接触表 → 出图锁形象 → 切片；
 轻微运动 = 关键帧 → 图生视频。本仓库成品见 `godot/assets/knight_walk16/`（游戏在读）。
+
+### 出图 / 出视频 API（apimart.ai，LuaJIT FFI + libcurl）
+
+客户端 `tools/apimart.lua`（`ffi.load("libcurl.so.4")`，JSON 用 `sim/game/json.lua`，参考图 base64 自己编，
+不 fork `curl`/`jq`）。接口地址 → **中文文档 https://docs.apimart.ai/cn**（英文 https://docs.apimart.ai/en），
+基址 `https://api.apimart.ai/v1`，鉴权 `Authorization: Bearer <APIMART_API_KEY>`（`~/.env`）。
+
+| 用途 | 调用 |
+|---|---|
+| 出图（Nano Banana） | `POST /v1/images/generations` → `data[0].task_id` |
+| 出视频（seedance 等） | `POST /v1/videos/generations` → `data[0].task_id` |
+| 轮询任务 | `GET /v1/tasks/<task_id>` → `data.status=completed` → `result.images[].url[]` / `result.videos[].url[]` |
+| 余额 | `GET /v1/balance` |
+
+```bash
+luajit tools/apimart.lua image --prompt "…" --ref a.png --size 1:1 --res 1K --out "$PWD/out/x"
+luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast --image <url> --out "$PWD/out/x"
+luajit tools/apimart.lua task <task_id>     # 任务详情（含产物 URL）
+luajit tools/apimart.lua balance
+```
+要点：`video` 的 `image_urls` **只认 http/https（或 asset://），data: base64 直接 400**；
+数值参数要 `ffi.cast("long", v)`（`curl_easy_setopt` 是可变参，LuaJIT 传数字默认 double → 读成垃圾）。
+详见 design.md §12.15.14。
 
 ## 注意
 

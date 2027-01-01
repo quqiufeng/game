@@ -12,7 +12,9 @@
 local PARTS = os.getenv("RIG_PARTS") or "/home/quqiufeng/Desktop/game/out/rig_probe/parts"
 local OUT = os.getenv("RIG_OUT") or "/home/quqiufeng/Desktop/game/out/rig_probe/swing16"
 local W, H = 640, 360
-local S = 0.0625            -- 部件原图像素 → 屏幕像素（1/16）：整身 ≈ 120px 高
+-- S 不再写死：按「整身占画面高度 84%」反算（整身在原图像素里 = 躯干 + 头 + 腿）
+local S = 0.156
+local FIT = true            -- true=按画面自适应（演示用）；false=用上面的固定 S
 local N = 16                -- 一个动作 16 tick（与帧动画同节拍）
 
 local root2d, bones, mode = nil, {}, "swing"
@@ -22,17 +24,17 @@ local frames, tick = 0, 0
 local ORDER = {
   { "leg_far",   "leg_a" },
   { "leg_near",  "leg_b" },
+  { "arm_far",   "arm_b" },   -- 远臂在躯干后面
   { "torso",     "torso" },
-  { "arm_far",   "arm_b" },
   { "head",      "helmet" },
-  { "arm_near",  "arm_a" },
+  { "arm_near",  "arm_a" },   -- 近臂最后画 → 肩球盖住躯干的**肩洞**
 }
 -- 关节点（相对该部件图的分数）：接头的那一点对齐到骨的 origin
 local PIVOT_FRAC = {
   helmet = { 0.50, 1.00 },   -- 底边中点 = 颈
   torso  = { 0.50, 1.00 },   -- 底边中点 = 腰/髋
-  arm_a  = { 0.45, 0.02 },   -- 上端 = 肩（垂臂）
-  arm_b  = { 0.16, 0.50 },   -- 左端 = 肩（横臂）
+  arm_a  = { 0.50, 0.15 },   -- 肩球圆心（垂臂，球在上）
+  arm_b  = { 0.15, 0.44 },   -- 肩球圆心（横臂，球在左）
   leg_a  = { 0.45, 0.02 },   -- 上端 = 髋
   leg_b  = { 0.50, 0.02 },   -- 上端 = 髋
 }
@@ -90,20 +92,31 @@ function _initialize()
     local _, tw, th = load_part(e[2])
     dims[e[1]] = { tw = tw or 1, th = th or 1 }
   end
+  if FIT then
+    local full_px = dims.torso.th + dims.head.th + dims.leg_near.th
+    S = (H * 0.84) / full_px
+  end
   local torso_w, torso_h = dims.torso.tw * S, dims.torso.th * S
+  local leg_h = dims.leg_near.th * S * 0.98
 
   root2d = gs.new("Node2D")
-  root2d.position = gs.Vector2(320, 250)
+  -- root = 髋：**脚踩地面**（腿从髋往下长 ~leg_h，所以髋要从地面往上抬 leg_h）
+  root2d.position = gs.Vector2(W * 0.5, H * 0.96 - leg_h)
   self.root.add_child(root2d)
+
+  -- 肩洞位置：从 torso.png 里量出来的（左下角那块近黑圆孔：x 0.050..0.291 / y 0.126..0.358）
+  local SOCKET_X, SOCKET_Y = 0.167, 0.243
+  local sock_x = (SOCKET_X - 0.5) * torso_w
+  local sock_y = (SOCKET_Y - 1.0) * torso_h
 
   -- 髋 = root 原点（腿顶在此）；躯干从这里往上长；肩在躯干上部、颈在躯干顶
   local hip = mkbone("hip", root2d, 0, 0)
   local leg_far = mkbone("leg_far", hip, -torso_w * 0.22, 0)
   local leg_near = mkbone("leg_near", hip, torso_w * 0.20, 0)
   local torso = mkbone("torso", hip, 0, 0)
-  local arm_far = mkbone("arm_far", torso, -torso_w * 0.24, -torso_h * 0.74)
+  local arm_far = mkbone("arm_far", torso, sock_x + 4, sock_y + 3)
   local head = mkbone("head", torso, 0, -torso_h)
-  local arm_near = mkbone("arm_near", torso, torso_w * 0.26, -torso_h * 0.72)
+  local arm_near = mkbone("arm_near", torso, sock_x, sock_y)
 
   -- 挂部件（顺序决定叠放：靠后画的在上面）
   add_poly(leg_far, "leg_a", dims.leg_far.tw, dims.leg_far.th)
@@ -114,7 +127,7 @@ function _initialize()
   add_poly(arm_near, "arm_a", dims.arm_near.tw, dims.arm_near.th)
 
   os.execute(string.format("mkdir -p %q", OUT))
-  print(string.format("RIG rig h=%.0fpx torso=%.0fx%.0f out=%s", (torso_h + dims.head.th * S + dims.leg_near.th * S), torso_w, torso_h, OUT))
+  print(string.format("RIG rig S=%.4f h=%.0fpx torso=%.0fx%.0f out=%s", S, (torso_h + dims.head.th * S + dims.leg_near.th * S), torso_w, torso_h, OUT))
 end
 
 -- 一个动作 = 每根骨在 tick 的 rotation（纯数据；将来就是 rig/actions/*.json）
