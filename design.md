@@ -1365,3 +1365,25 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 - 产物 `out/turn_probe5/{t0..39.png, turn5.gif, views_strip.png}`（5 档一帧并排对比）。
 - 门禁仍不变：`gate --name demo2` → `ok=true ssim=0.9986 phash_hd=0`；`ISO_TURN=1` → `sprites=80 turn=multi5`。
 
+#### 12.15.17 路线③ AI 视频转视角「假转身」（2027-01-01，最终版）
+
+**用户判据**：5 档多视角关键帧（§12.15.16）「效果不行」——档位之间跳变、像幻灯片。
+**换路线**：**图生视频（seedance-2.0-fast）生成一段真实的转身视频 → 抽 16 帧 → 抠绿幕 → 精灵表**。
+这条路是唯一「真的把身体转过去」的：中间角度是模型逐帧插值出来的，不是硬切。
+
+**一条链（4 步，都有命令）**：
+1. **先出一张「能当视频首帧」的参考图**（关键！）：`luajit tools/apimart.lua image --prompt "<…纯亮绿幕 #00FF00 背景、封闭银盔+大蓝羽、蓝银板甲、棕色皮靴、大头小身、侧身朝右…>" --ref godot/assets/knight_walk16/knight_0.png --size 1:1 --res 1K --n 1 --out out/vid_turn/idle --prefix knidle`
+   → 得到绿幕静态图 + 它的公网 URL（`tools/apimart.lua task <id>` 里取 `result.images[0].url[0]`）。
+2. **图生视频**：`luajit tools/apimart.lua video --model seedance-2.0-fast --prompt "<…从纯侧身慢慢转 90° 面向镜头、站稳、静态机位、绿幕保持均匀…>" --image <图 URL> --duration 4 --aspect 1:1 --out out/vid_turn --prefix turn2`
+   （3.424 credits / 4s；`curl rc=35` 是偶发 SSL 断开，重跑一次即可）
+3. **视频 → 精灵表**：`luajit tools/vid2sprite.lua out/vid_turn/turn2_*.mp4 --out out/asset_turn2 --name kntturn --frames 16 --cell 96x160 --cols 4 --rows 4`
+   → `VID2SPRITE {"ok":true,"gate":"SLICE CHECK PASS frames=16 cell=96x160 opaque_med=25.4% opaque_min=24.3% motion=3.53","segment":[0,96]}`
+4. **入库**：`luajit tests/asset.lua install out/asset_turn2 --dest godot/assets/knight_turn16`
+
+**为什么第一次视频失败了**（要避的坑）：第一次直接用**文本 prompt**（没给 `--image`）出视频，模型自己画了一个「银头盔+金属靴」的骑士 —— 和我们素材（蓝羽+棕靴+大头）完全不是同一个角色。
+**必须先有正确的静态参考图、再用 `--image` 图生视频**（图生视频锁得住形象；文生视频锁不住）。
+
+**产物**：`out/asset_turn2/{kntturn_0..15.png, sheet.png, manifest.json, meta.json, turn16.gif, preview.png}`
+入库 `godot/assets/knight_turn16/`（96×160 × 16 帧，`turn16.gif` 已发微信）。
+**下一步（未接投影层）**：`ISO_TURN=1` 可改用这一组合（取代 5 档 keyframe），或做「转身触发」：静止时播 `knight_walk16`，
+转向前播一次 `knight_turn16` 16 tick 再切到对应朝向。
