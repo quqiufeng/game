@@ -1326,3 +1326,29 @@ luajit tools/apimart.lua video --prompt "…" --model seedance-2.0-fast [--image
 **落地（同日）**：`tests/asset.lua` / `tools/apimart.lua image` 的默认模型已改成 `nano-banana-3-ext`
 （`ASSET_MODEL` 环境变量或 `--model` 可覆盖）；实测不传 `--model` 跑 `tests/asset.lua gen` →
 `meta.model="nano-banana-3-ext"`、`slice.gate_ok=true`、gen_sec=32。
+
+#### 12.15.16 路线② 多视角关键帧「假转身」（2027-01-01）
+
+**为什么换**：路线①（深度图 + shader 横移 UV）信息论上不可能长出侧脸/背面 —— 见 §12.15.11–13 + Google AI
+结论：深度只是单视角距离场，横移只会「纸片拉歪」。**改走「多视角素材 + 切视角 + 挤压过渡」**。
+
+**三步（都能一条命令复现）**：
+1. **多视角出表**：拿同一张 `--ref`（`out/asset_kntest/nano/kn_test_*.png`）出两个新视角的 16 帧行走表，
+   提示词只改视角句（`THREE-QUARTER FRONT` / `FRONT`，并要求「同样 16 帧 row-major 顺序、同比例、同脚底基线、
+   纯白底、无文字无网格」）。产物 `out/mv34`、`out/mvfront`（默认模型 `nano-banana-3-ext`，0.12 credits/张，
+   各 55s / 46s，`slice --check` 都 PASS：`opaque_med=52.1% motion=18.93` / `50.5% motion=13.54`）。
+2. **入库**：`luajit tests/asset.lua install out/mv34 --dest godot/assets/knight_walk16_34`
+   → `godot/assets/knight_walk16_34/{knt34_%d.png,manifest.json,meta.json}`；front 同理。
+3. **投影层切视角**：`godot/main.lua` 里 `ISO_TURN=1` 把 34/front 两组帧**追加进同一个 SpriteFrames**
+   （帧号 = `(view-1)*16 + fr`），view 由 `TURN_PLAN[tick/4 % 36]`（**tick 的纯函数**，不读 delta / 不用随机）
+   决定 —— 和视差同一条纪律。**默认关**（`turn_views=1`）→ 门禁画面逐字节不变
+   （实测 `gate --name demo2` → `ok=true ssim=0.9986 phash_hd=0`，启动日志 `turn=off`）。
+
+**探针**：`godot/tests/turn_probe.lua`（`TURN_OUT=out/turn_probe godot --path godot --script res://tests/turn_probe.lua`）
+→ `out/turn_probe/t0..15.png` + `turn.gif` + `thumbs.png`：侧面走 → 2 帧 `scale.x` 挤压(1.0→0.66→1.0)当转身过渡
+→ 3/4 正面 → 正面。**实测坑**：设完 `texture`/`scale` 必须**等一帧再截图**（`pending` 标志），否则截到的是上一帧
+（第一帧精灵还在默认 scale 1 上，画面上是「一个小人」）。
+
+**实测数字**：`ISO_TURN=1` 起游戏 → `sprites=48 turn=multi3`；同一 tick 三视角画面确实不同（bbox 宽 170→114 px）。
+**判据/边界**：多视角 = 3 档（侧/3-4/正）够用；要「左转」就再出一组朝左（或 `flip_h`，但那会把蓝羽饰翻到反侧）；
+每个视角都是**独立 16 帧行走循环**，动作相位靠 `fr` 同源（都是 `tick/8 % 16`）对齐不会错拍。

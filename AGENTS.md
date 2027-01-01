@@ -305,6 +305,12 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 **lite 工具**：`iso_game{action="asset"|"slice"|"assetcheck"}` 是同一件事的 lite 入口（一行 JSON 返回）。
 
+**路线② 多视角假转身（已落地，design.md §12.15.16）**：单图深度横移（路线①）上限低已放弃；
+改成出 3 个视角的 16 帧表（侧面/3-4正面/正面，`test/asset.lua gen` 换视角句、同 `--ref`）→
+`install --dest godot/assets/knight_walk16_34|_front` → `godot/main.lua` 里 `ISO_TURN=1` 启（默认关，
+门禁画面不变）按 `TURN_PLAN[tick/4%36]` 切 `(view-1)*16+fr`，切换帧 `scale.x` 挤压当过渡。
+探针 `godot/tests/turn_probe.lua`（出 `turn.gif`/`thumbs.png`）。
+
 ### 9.1 第二条线：骨骼 cutout（关键帧 → 任意动作，探针已跑通 16 tick 挥剑）
 
 **为什么**：帧动画每换一个动作就要 Nano 出 16 帧（34–58s + 人眼看图）；骨骼这条**一次拆件、动作变数据**。

@@ -48,6 +48,13 @@ walk_frames_src = "?"
 -- 挥剑素材（res://assets/knight_attack16/，16 帧）：由 trace 的 ev（ult/whirl）触发，
 -- **纯表现量**：不改 sim_hash、不影响任何 sim 判定；素材缺失就整段跳过（回退到只有圆点）。
 atk_tex = {}
+-- 多视角「假转身」（路线②，design.md §12.15.16）：三个视角各 16 帧拼进同一个 SpriteFrames，
+-- 帧号 = (view-1)*16 + fr。**默认关**（ISO_TURN=1 才开）→ 门禁画面逐字节不变。
+-- view 是 tick 的纯函数（确定性，不读 delta/随机），和视差路线同一套纪律。
+turn_views = 1
+TURN_PLAN = {
+  1,1,1,1,1,1,1,1, 1,1,2,2, 2,2,2,2,2,2,2,2, 2,2,3,3, 3,3,3,3,3,3,3,3, 3,3,1,1,
+}
 atk_frames = nil
 atk_loaded = 0
 slash_spr = nil
@@ -538,7 +545,12 @@ function sync_view()
 	--    （值没变就不进批量列表：脏值缓存 + gs.bulk 合并跨桥调用）
 	bp_n, bf_n, bh_n, bs_n, by_n = 0, 0, 0, 0, 0
 	local ntex = math.max(1, #tex)
-	local fr = math.floor(tick / 8) % ntex
+	local nfr = turn_views == 3 and 16 or ntex
+	local fr = math.floor(tick / 8) % nfr
+	if turn_views == 3 then
+		local v = TURN_PLAN[(math.floor(tick / 4) % #TURN_PLAN) + 1]
+		fr = (v - 1) * 16 + fr
+	end
 	for i = 1, #units do
 		local u = units[i]
 		local id = math.floor(u.id)
@@ -988,6 +1000,14 @@ function _ready()
 	else
 		walk_frames_src = "knight_walk16"
 	end
+	if os.getenv("ISO_TURN") == "1" then
+		-- 路线② 多视角：侧面(已加载的 16 帧) → 3/4 正面 → 正面，各 16 帧顺排进同一个表
+		local n34 = load_frames("res://assets/knight_walk16_34/knt34_%d.png", 16)
+		local nfr = load_frames("res://assets/knight_walk16_front/kntfr_%d.png", 16)
+		if n34 == 16 and nfr == 16 then
+			turn_views = 3
+		end
+	end
 	frames_res = _make_frames()
 
 	-- 挥剑帧（16 帧 96x160）：拿不到就整段跳过（atk_frames 为 nil，只画圆点）
@@ -1031,8 +1051,9 @@ function _ready()
 	for _ in pairs(steps_by_tick) do
 		nsteps = nsteps + 1
 	end
-	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s parallax=%s",
+	print(string.format("[godot] tick0..%d  steps=%d  sprites=%d  walk=%s parallax=%s turn=%s",
 		total_ticks, nsteps, sprites_loaded, tostring(walk_frames_src),
-		parallax_on and ("on/" .. depth_grid .. "x" .. depth_grid) or "off"))
+		parallax_on and ("on/" .. depth_grid .. "x" .. depth_grid) or "off",
+		turn_views == 3 and "multi3" or "off"))
 	print("[boot] total=" .. tostring(math.floor((os.clock()-_b0)*1000)) .. "ms")
 end
