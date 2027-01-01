@@ -655,6 +655,24 @@ shader 的 `flash`、血条 `bg/fg.position` 与 `fg.size`、相机 `offset/zoom
 - 所以「改引擎」这条路是通的：**改一个 C++ 文件 → 12s 出二进制 → 用 `ISO_GODOT` 跑门禁验收**。
   （F2/F4 已于 2027-01-01 落地，见 §12.1 各「落地片」小节。）
 
+**第六刀（2027-01-01）：trace_parse 240ms 里 151ms 是那行 `line:match("^%s*(.-)%s*$")`**
+
+- 定位（先拆成本，别猜）：写了个探针（引擎里 `--script`）把 boot 的三步分开量 ——
+  `read=4ms / gs.json_parse 全量=81ms / 遍历=0~1ms / 单量那行 pattern trim=**151ms**`。
+  240ms 里 **62%** 是每行一次「去掉首尾空白」的 Lua pattern：`(.-)` 要把 3.7KB 行整条复制一遍
+  再扫一遍 pattern（2001 行 = 7.4MB 复制 + 7.4MB 扫描），比 JSON 解析本身还贵。
+- 为什么可以直接删掉：`gs.json_parse` 走的是 `FastJsonParser`，`parse_value()` 开头 `ws()`、
+  收尾也 `ws()` + 比对 `P.p == P.end`，**首尾空白它自己吃**；`f:lines()` 已经剥掉了换行。
+- 改法（`godot/main.lua` trace 解析循环，占 3 行）：只看首字节 ——
+  `local c0 = line:byte(1)`；只有 `c0` 是 32/9（真的以空白开头）才走老的 trim；空行直接跳。
+  常见行（`{"sim_hash":…`）这条 path 上**一个 pattern 都不跑、一次字符串拷贝都没有**。
+- 数字（2001 帧 × 40 单位 7.4MB，三次）：`trace_parse 240ms → 90 / 91 / 90ms`（-62%），
+  `[boot] total 286ms → 135ms`；`frame_avg` 不变（556/547/569，都在 ±5% 噪声里，本来就是启动期成本）。
+- 门禁：`gate --name demo2` → `ok=true ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`（画面逐字节未变）；
+  `tests/selftest.lua` → PASS。
+- 剩下的 90ms 拆开看是 `read 4ms + json_parse ~81ms`（640k 个数字 + 80k 个单位表），
+  要再压得动 FastJsonParser 的数字快路径（`strtod`）—— 现在的量级已不是瓶颈，先记着不做。
+
 **第五刀（2027-01-01，负结果：draw 段已到引擎地板，别再去砍节点数）**
 
 先立规矩：`--agent-timeline` 的 `draw_us` 是**从 process_begin 累积的**（`agent_t_draw = ticks -

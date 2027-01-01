@@ -998,8 +998,14 @@ function _ready()
 	end
 	if f then
 	for line in f:lines() do
-		line = line:match("^%s*(.-)%s*$")
-		if line ~= "" then
+		-- 别再每行做 `line:match("^%s*(.-)%s*$")`：7.4MB trace 上它占 151ms/240ms（比 JSON 解析本身还贵，
+		-- 每行都要复制一遍 3.7KB + 过一遍 pattern）。gs.json_parse 的解析器本来就 ws() 跳空白，
+		-- 所以只在「首字节是空白」的极少数行才走老路径；空行直接跳。
+		local c0 = line:byte(1)
+		if c0 == 32 or c0 == 9 then
+			line = line:match("^%s*(.-)%s*$")
+		end
+		if c0 ~= nil and line ~= "" then
 			local obj = gs.json_parse(line)
 			if type(obj) == "table" then
 				states[#states + 1] = obj.sim_state
