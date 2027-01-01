@@ -1496,6 +1496,24 @@ seedance-2.0-fast 480P 0.3984、**720P 0.856**（默认档，8s=6.848 credits≈
 银甲和灰底只差一点点，similarity 会把角色也扣掉（480P 版透明 gif 只剩几点碎渣），透明 gif 必须走和 sprites 同一套
 软键 `alpha=clamp((|rgb-key|_1-60)/110,0,1)`（已改 turn360 的 4b 步）。
 
+**同一路线也能出走路/跑步/攻击/待机：`--motion`（2027-01-01 用户「走路移动也可以改成这个路线」）**
+`luajit tools/turn360.lua <正面图> --motion walk --duration 4 --frames 16 --install godot/assets/knight_walk16x`
+同一条链（图生视频 → 软键 → 挑帧 → vid2sprite → 门禁 → 入库），只换两样：
+1. **提示词模板** `MOTIONS`：`turn360`（默认，原地转 360°）/ `walk` / `run` / `attack` / `idle`
+2. **挑帧模式**：`loop=true`（walk/run/idle）不再按「活动段等距」抽，而是
+   **找最像的一对首尾帧当循环边界**（跨度 ≥ nfr 帧，用 64×64 灰度图 L1 比），
+   在 [i,j] 里等距取 N 帧 → 循环首尾接得上；`loop=false`（turn360/attack）仍按活动段等距。
+实测（seedance-1-0-pro-fast 480p，duration 4，frames 16）：
+`SLICE CHECK PASS frames=16 cell=168x228 opaque_med=18.1% opaque_min=17.6% motion=9.59`，
+sheet 16 帧是标准走路循环（`out/walk_kn/asset_knwalk/sheet.png`，侧身朝右、腿交替）。
+4s 480P ≈ 0.35 credits ≈ ¥0.23（比 8s 转身还便宜一半）。
+**坑（同一个又踩一次）**：`mo`（MOTIONS 查表结果）必须**声明在 `--from-mp4` 那个 if/else 分支之外**，
+放分支里 `--from-mp4` 时是 nil → 挑帧那句 `mo.loop` 直接 `attempt to index local 'mo'`。
+（和之前 `local py` 同一个教训：**分支内的 local 出了分支就没了**。）
+**成本/速度取舍（用户：本地跑便宜但慢）**：本地路线（切片/门禁/入库/FFI）已全在 C + 本机，
+慢的是**云视频生成那 40~60s 排队**（不是本机算力）；480P 便宜档已把单价压到 ¥0.23~0.47/条，
+真瓶颈是「等生成」。要再快只能并行提交多条任务（apimart 并发上限随等级），不在本轮做。
+
 **定论（2027-01-01，用户「这个就是转身的解决方案」）**：**假转身 / 朝向的唯一方案 = `tools/turn360.lua`**，
 即「正面图 → 图生视频转 360° → 24 帧精灵表（素材门禁 PASS）→ 入库」这一条命令。
 不再回头做路线①（深度图横移）、路线②（3~5 档关键帧）、也不再手工拼 vid2sprite 的步骤。

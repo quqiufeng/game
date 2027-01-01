@@ -10,6 +10,8 @@
 --            要好画质：--model seedance-2.0-fast --vres 720p（8s≈6.85 credits≈¥4.57，贵 10 倍）
 --        [--from-mp4 <已有 mp4>]   # 跳过 prep/upload/video，只重出 gif（改 gif 参数/复现，不花钱）
 --        [--frames 24] [--cell 280x356] [--install godot/assets/<名>360] [--no-sprites]
+--        [--motion turn360|walk|run|attack|idle]   # 动作模板：转身 / 走路(循环) / 跑 / 挥击 / 待机
+--             walk|run 挑帧走「一个循环」（自动找最像的首尾对），其余走「活动段」
 --
 -- 链路（五步，一条命令）：
 --   1 prep    贴到纯色方图（人物居中占 70%；有 alpha 直接用，没有就 rembg 抠；--bg gray 默认，auto=自动挑离角色最远的底色）
@@ -49,7 +51,7 @@ end
 -- ---------- 参数 ----------
 local o = { out = nil, name = nil, style = "", bg = "gray", duration = 8, aspect = "1:1",
   gif_width = 400, fps = 12, dry = false, model = "seedance-1-0-pro-fast", vres = "480p",
-  sprite_frames = 24, cell = nil, install = nil, no_sprites = false }
+  sprite_frames = 24, cell = nil, install = nil, no_sprites = false, motion = "turn360" }
 local argv = { ... }
 local i = 1
 while i <= #argv do
@@ -72,6 +74,7 @@ while i <= #argv do
   elseif a == "--fps" then o.fps = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--model" then o.model = argv[i + 1]; i = i + 2
   elseif a == "--vres" then o.vres = argv[i + 1]; i = i + 2
+  elseif a == "--motion" then o.motion = argv[i + 1]; i = i + 2
   elseif a == "--from-mp4" then o.from_mp4 = argv[i + 1]; i = i + 2
   elseif a == "--frames" then o.sprite_frames = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--cell" then o.cell = argv[i + 1]; i = i + 2
@@ -90,6 +93,36 @@ end
 if not o.out then o.out = ROOT .. "/out/turn360_" .. o.name end
 o.out = abspath(o.out)
 os.execute(string.format("mkdir -p %q", o.out))
+
+-- 动作模板（--motion）：同一条链路，只换提示词 + 挑帧模式（loop=自动找一个完整循环）
+--   turn360 转身（默认） / walk 走路循环 / run 跑步循环 / attack 一次挥击 / idle 待机呼吸
+local MOTIONS = {
+  turn360 = { loop = false, text =
+    "The character in the reference image stands still in the center of a plain flat background."
+    .. " The character slowly rotates its whole body a full 360 degrees in place: starting from the front view,"
+    .. " pivoting smoothly to the right side, then the back, then the left side, and returning to the front view."
+    .. " The feet stay in the same spot; arms, head, hair and clothing rotate together at the same constant speed." },
+  walk = { loop = true, text =
+    "The character in the reference image turns to face the right side of the frame and walks in place:"
+    .. " a smooth looping walk cycle, legs stepping alternately, arms swinging naturally,"
+    .. " body bobbing slightly, and the last frame matches the first frame so the cycle loops seamlessly."
+    .. " The character stays in the center of the frame at the same size." },
+  run = { loop = true, text =
+    "The character in the reference image turns to face the right side of the frame and runs in place:"
+    .. " a fast looping run cycle, legs driving forward and back, arms pumping, body leaning slightly,"
+    .. " and the last frame matches the first frame so the cycle loops seamlessly."
+    .. " The character stays in the center of the frame at the same size." },
+  attack = { loop = false, text =
+    "The character in the reference image faces the right side of the frame and performs one sword swing:"
+    .. " winding up, slashing forward in a wide arc, then returning to its standing guard pose."
+    .. " One single attack, no walking, the feet stay in the same spot." },
+  idle = { loop = true, text =
+    "The character in the reference image stands in place facing the right side of the frame and idles:"
+    .. " a subtle breathing loop, chest and shoulders rising and falling slightly, a small sway,"
+    .. " and the last frame matches the first frame so the loop is seamless. No walking." },
+}
+local mo = MOTIONS[o.motion]
+if not mo then fail("usage", "未知 --motion " .. tostring(o.motion) .. "（turn360|walk|run|attack|idle）", 2) end
 
 local mp4, credits, sq, url, keyhex
 local py = "/data/venv/bin/python"   -- 必须在分支外声明：gif 段也要用它（分支内的 local 出了 else 就没了）
@@ -194,15 +227,9 @@ end
 -- ---------- 3) video（图生视频：--image 才锁得住形象） ----------
 local style_words = ({ cartoon = " 2D cartoon illustration style, flat colors, thick dark outline, crisp pixels,",
   photo = " Photorealistic, natural lighting, realistic textures," })[o.style] or ""
-local prompt = "The character in the reference image stands still in the center of a plain flat background."
-  .. " The character slowly rotates its whole body a full 360 degrees in place: starting from the front view,"
-  .. " pivoting smoothly to the right side, then the back, then the left side, and returning to the front view."
-  .. " The feet stay in the same spot; arms, head, hair and clothing rotate together at the same constant speed."
+local prompt = mo.text
   .. " Static camera, no zoom, same character size and position, the background stays flat and even,"
   .. style_words .. " keep the exact same character design, proportions, colors and style as the reference image."
-if o.style == "" then
-  prompt = prompt:gsub(" keep the exact", " keep the exact")
-end
 local okm, api = pcall(require, "apimart")
 if not okm then fail("video", "require apimart 失败: " .. tostring(api), 3) end
 local r, err = api.video_generate({
@@ -271,7 +298,7 @@ if not o.no_sprites then
 import sys, os, glob, json, subprocess
 import numpy as np
 from PIL import Image
-mp4, out, nfr, cellopt, fps = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+mp4, out, nfr, cellopt, fps, mode = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]), sys.argv[6]
 tmp = os.path.join(out, "_full")
 os.makedirs(tmp, exist_ok=True)
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-vf", "fps=%d" % fps,
@@ -291,8 +318,23 @@ gray = [np.asarray(Image.fromarray(fr[:, :, :3]).convert("L").resize((64, 64))).
 diffs = [float(np.abs(gray[i + 1] - gray[i]).mean()) for i in range(len(gray) - 1)]
 thr = max(float(np.percentile(diffs, 60)) * 0.5, 0.5) if diffs else 0.5
 act = [i for i, x in enumerate(diffs) if x >= thr]
-seg = (act[0], act[-1] + 1) if act else (0, len(frames) - 1)
-picks = sorted(set(round(seg[0] + i * (seg[1] - seg[0]) / max(1, nfr - 1)) for i in range(nfr)))
+if mode == "loop":
+    # 循环动作（走/跑/待机）：找「最像的一对首尾帧」当循环边界（跨度 >= nfr 帧）
+    g = np.stack(gray)
+    n = len(gray)
+    best = (1e9, 0, n - 1)
+    for i0 in range(n):
+        for j0 in range(i0 + max(4, nfr), n):
+            dd = float(np.abs(g[i0] - g[j0]).mean())
+            if dd < best[0]:
+                best = (dd, i0, j0)
+    _, si, sj = best
+    seg = (si, sj)
+    span = max(1, sj - si)
+    picks = sorted(set(si + round(k * span / nfr) for k in range(nfr)))
+else:
+    seg = (act[0], act[-1] + 1) if act else (0, len(frames) - 1)
+    picks = sorted(set(round(seg[0] + i * (seg[1] - seg[0]) / max(1, nfr - 1)) for i in range(nfr)))
 ys, xs = [], []
 for k in picks:
     m = frames[k][:, :, 3] > 128
@@ -314,8 +356,8 @@ print("PICK " + json.dumps({"n": len(picks), "segment": list(seg), "cell": "%dx%
 ]==]
   local pick_py_path = o.out .. "/_pick.py"
   do local f = io.open(pick_py_path, "wb"); f:write(pick_py); f:close() end
-  local pout = sh(string.format("%s %q %q %q %d %q %d", py, pick_py_path, mp4, o.out,
-    o.sprite_frames, o.cell or "", o.fps))
+  local pout = sh(string.format("%s %q %q %q %d %q %d %s", py, pick_py_path, mp4, o.out,
+    o.sprite_frames, o.cell or "", o.fps, mo.loop and "loop" or "turn"))
   local pline = pout:match("PICK ([^\n]+)")
   if not pline then
     sprites = { ok = false, step = "pick", error = pout:sub(-300) }
@@ -348,6 +390,6 @@ end
 print("TURN360 " .. json.encode({
   ok = (not sprites) or sprites.ok == true, name = o.name, src = o.src, sq = sq, url = url,
   mp4 = mp4, gif = gif, alpha_gif = alpha_gif, key = keyhex, credits = credits, out = o.out,
-  model = o.model, vres = o.vres,
+  model = o.model, vres = o.vres, motion = o.motion,
   sprites = sprites,
 }))

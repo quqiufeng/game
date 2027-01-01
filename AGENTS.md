@@ -178,6 +178,7 @@ luajit tools/turn360.lua <正面图.png|jpg> --name <名> [--style cartoon|photo
        [--model seedance-1-0-pro-fast] [--vres 480p]   # 默认=省钱档 8s≈¥0.47；720P 要显式 --vres 720p(¥4.57)
 #   → TURN360 {"ok":true,"gif":…,"alpha_gif":…,"mp4":…,"sprites":{…,"gate":"SLICE CHECK PASS …"},"credits":…}
 #   默认第 5 步走完 vid2sprite（24 帧）+ 素材门禁，--install 直接入库 → 正面图→可玩 360° 素材
+#   --motion walk|run|attack|idle 同一条路线出别的动作（walk/run/idle 自动找循环首尾，4s 480P ≈¥0.23）
 #   --from-mp4 = 复用已有 mp4 只重出 gif/素材（credits=0）
 #   细节/坑（video 只认 http 图片 URL、必须 --image 图生视频锁形象）见 design.md §12.15.19
 
