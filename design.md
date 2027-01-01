@@ -404,7 +404,7 @@ cutout → split_grid(4×4 行优先) → align_head(x + 脚底 y) → pack_spri
 | **F5** | **截图/录像原生**：tick 定帧截图、`--write-movie` 与 `--headless` 不打架 | 实测 `--write-movie` + `--headless` 必崩（signal 11），这是引擎的洞不是用户的 | headless 出帧不崩（✅ 2027-01-01 已修：见 §12.1「F5 第一片」） |
 | **F6** | **能力自省**：`--caps` 内置 27 项探针（现在 `godot/tests/caps.lua`） | 换版本/换分支第一件事就是跑它，不该由项目各自维护 | 打印 `{pass,fail,na,results}` |
 | **F7** | **golden 基线**：图片 diff = mean/peak/changed_frac/ssim/phash/roi（现在 `godot/tests/pixdiff.lua`）+ `--bless` | 视觉回归是通用需求，每个项目重写一份是浪费 | 一条命令比图、给 ROI 数值 |
-| **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}` |
+| **F8** | **agent 直连**：一个 MCP/CLI 口，`gate/sim/play/shot/diff/movie/caps` 返回三元组（§4.3） | 现在封在 lite 工具 `helper/iso_game.lua` 里，换个 agent 就得再写 | 任意 agent 一次调用拿到 `{ok, failed_gate, exit_code, …}`（✅ 2027-01-01 第一片 `--agent-gate`，见 §12.1；其余子命令仍在 iso_game 里） |
 
 **不做的**：把玩法规则挪进引擎（GDScript 不写规则这条是对的，别为了省一层就破坏）；
 用引擎物理/导航当玩法真值（破坏确定性）；导出打包（是另一个问题，别混进来）。
