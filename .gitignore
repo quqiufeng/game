@@ -57,3 +57,6 @@ godot/.godot/
 *.uid
 godot/assets/*.png.import
 godot/out_ed*.tscn
+
+# profiler dumps
+prof.json

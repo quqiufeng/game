@@ -1,0 +1,149 @@
+{
+  "schema": "world/v1",
+  "name": "gen_battlefield",
+  "size": [
+    640,
+    360
+  ],
+  "clear_color": [
+    0.07,
+    0.08,
+    0.11,
+    1.0
+  ],
+  "camera": {
+    "position": [
+      320,
+      180
+    ],
+    "zoom": 1.0
+  },
+  "background": {
+    "name": "gen_battlefield",
+    "file": "gen.jpg",
+    "position": [
+      320,
+      180
+    ],
+    "z": -1,
+    "gen": {
+      "prompt": "Top-down 2D game battlefield background, wide 16:9, hand-painted cartoon style, warm dusty dirt ground with faint stone circles, grassy edges with rocks and bushes, broken wooden cart wheel in one corner, no characters, no text, no UI, no grid lines, soft even lighting, clean readable flat-ish colors",
+      "model": "nano-banana-3-ext",
+      "res": "1K",
+      "size": "16:9"
+    }
+  },
+  "grid": {
+    "origin": [
+      120,
+      40
+    ],
+    "cell": 40,
+    "cols": 10,
+    "rows": 8,
+    "bg": [
+      0.06,
+      0.07,
+      0.1,
+      0.12
+    ],
+    "line": [
+      1.0,
+      1.0,
+      1.0,
+      0.13
+    ]
+  },
+  "sprites": [
+    {
+      "id": "knight_a",
+      "asset": "knight_walk16",
+      "pattern": "res://assets/knight_walk16/knight_%d.png",
+      "count": 16,
+      "visible_h": 96.0,
+      "pos": [
+        280,
+        240
+      ],
+      "frame": 3
+    },
+    {
+      "id": "knight_b",
+      "asset": "knight_walk16",
+      "pattern": "res://assets/knight_walk16/knight_%d.png",
+      "count": 16,
+      "visible_h": 96.0,
+      "pos": [
+        380,
+        250
+      ],
+      "frame": 9,
+      "flip": true
+    }
+  ],
+  "dots": [
+    {
+      "id": "marker_blue",
+      "pos": [
+        200,
+        200
+      ],
+      "radius": 6,
+      "color": [
+        0.55,
+        0.85,
+        1.0,
+        1.0
+      ]
+    }
+  ],
+  "lights": [
+    {
+      "id": "torch",
+      "pos": [
+        280,
+        240
+      ],
+      "color": [
+        0.55,
+        0.72,
+        1.0,
+        1.0
+      ],
+      "energy": 1.1,
+      "scale": 0.55
+    }
+  ],
+  "hud": {
+    "text": "generated world",
+    "bg": true,
+    "bg_color": [
+      0.12,
+      0.14,
+      0.18,
+      1.0
+    ],
+    "bg_pos": [
+      0,
+      0
+    ],
+    "bg_size": [
+      640,
+      28
+    ],
+    "pos": [
+      8,
+      5
+    ],
+    "font_size": 14,
+    "color": [
+      0.9,
+      0.92,
+      0.96,
+      1.0
+    ]
+  },
+  "capture": {
+    "frame": 3
+  }
+}

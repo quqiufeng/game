@@ -2054,3 +2054,105 @@ env -u DISPLAY -u WAYLAND_DISPLAY ~/iso_gen/godot/godot-4.8-stable/bin/godot.lin
 luajit tests/offscreen.lua        # 两条路 sha256 相同 → ok
 luajit tests/all.lua              # 7 stage 全绿（lint/lint_selftest/portable/snapshot/selftest/offscreen/gate）
 ```
+### 12.29 世界模型 → 直接渲染（`world/*.json` + `godot/world.lua`）：已落地（2027-01-01）
+
+**要解决什么**：以前「看到一个画面」必须先把那一局 sim 跑出来（trace.jsonl → `godot/main.lua` 投影）。
+于是「渲染一个世界」和「玩法」绑死了：想画一张图，得先有一局游戏。现在拆开——
+
+- **世界模型** = 一份纯数据（`world/demo_world.json`，schema `world/v1`）：`size / clear_color / camera /
+  background / grid / sprites[] / dots[] / lights[] / hud`。**里面没有任何玩法字段**（没有 tick、没有
+  sim_state、没有血量规则），因为它根本不进 sim。
+- **渲染器** = `godot/world.lua`（配 `godot/world.tscn`）：读 `ISO_WORLD=<world.json>` → 建真节点 → 出图。
+  不读 trace、不跑 sim、`main.lua` 一行没改。
+
+**层映射**（与 `main.lua` 共用同一套「素材度量」：scale/feet_dy 从帧图 alpha 包围盒现算，不读 manifest）：
+
+| 世界模型字段 | 真节点 |
+|---|---|
+| `background` | `Sprite2D`（`res://assets/<name>/<file>`，等比铺满，`z=-1`） |
+| `grid` | `TileMapLayer` + 程序化 `TileSetAtlasSource`（格子底色/线色/行列/原点） |
+| `sprites[]` | `AnimatedSprite2D`（`SpriteFrames` + `frame` 直接给 + `flip/tint/z`） |
+| `dots[]` | `Sprite2D` + 程序化圆片 `ImageTexture`（`radius/color`） |
+| `lights[]` | `PointLight2D` + `GradientTexture2D` 径向（`energy/scale/color`） |
+| `hud` | `CanvasLayer` + `ColorRect` + `Label` |
+| `camera` | `Camera2D`（`position/zoom`） |
+
+**环境变量**：`ISO_WORLD=<abs json>`（必填）、`WORLD_SHOT=<abs png>`（第 `capture.frame` 帧后截图退出）、
+`WORLD_DUMP=<abs json>`（落节点计数/相机，判据用）。素材缺失 → 跳过该图层（不崩）；拿不到 Image API → 兜底常量。
+
+**判据**（`luajit tests/world.lua`，已进 `tests/all.lua` 的 world stage）：
+```
+luajit tests/world.lua
+→ {"ok":true,"status":"ok","exit_code":0,"identical":true,
+   "counts":{"bg":1,"grid":1,"sprites":3,"dots":2,"lights":1,"hud":1,"frames":32},
+   "sha_a":"b99768681768ef135cce97fed8637dc3e26fb331a7f7a74e3429083947aebd6f",
+   "sha_b":"<同上>",
+   "note":"同一份世界模型两次渲染逐字节相同（世界 → 画面 是纯函数）"}
+```
+即同一份 `world.json` 两次 offscreen Vulkan 出图**逐字节相同**（画面是世界的纯函数）；改一个字段
+（例：`sprites[0].frame` 3→8）→ sha 变成 `aaeec2d4…`（证明确实由世界模型决定，不是缓存）。
+没有 Vulkan/GPU → 记 `na`、exit 0（不假装绿，也不误报红）。退出码沿用 §8.2（画面不同 = 18）。
+
+**两条路的边界（别搞混）**：`main.lua` 那条仍是「玩法 + 投影」（有 trace/tick/事件）；
+`world.lua` 这条是「纯世界描述 → 画面」，可以做关卡预览、素材验证、UI 稿、agent 画示意图——
+**它不做玩法模拟**，要动起来还是走 sim + `main.lua`。
+
+**世界模型的图也能由图片模型出（2027-01-01，`tests/worldgen.lua`）**——
+世界模型里的 `background`（或任意 `sprites[i]`）可以带一个 `gen` 块：
+`{"prompt": "…", "model": "nano-banana-3-ext", "res": "1K", "size": "16:9"}`。
+`luajit tests/worldgen.lua` 一条命令：读 `world/gen_world.json` → 找到带 `gen` 的素材 →
+缺图才调 `tools/apimart.lua image`（0.12 credits/张）→ 落 `godot/assets/<name>/gen.jpg` + `gen_meta.json`
+（溯源 prompt/model/res/size/sha256）→ 再调 `tests/world.lua` 渲染出图。输出一行 JSON
+`{ok, generated[], cached[], render{counts,sha,identical}, shot}`。
+
+三条实测坑（都在这里面吃过了）：
+- **图片模型吐的是 JPEG**（`gen_bg_20270101_191635_1.jpg`，1344x756）。**按真实扩展名存**——
+  JPEG 存成 `gen.png` 会让 Godot 的 `Image.load` 按扩展名挑 loader → 加载失败，`world.lua` 的
+  `bg` 计数变 0（画面没背景，其余节点全在，很容易误读成「世界模型写错了」）。
+  `godot/world.lua` 现在也做了兜底：按 `file` 找不到就同名试 `.png/.jpg/.jpeg`。
+- **缓存键 = prompt|model|res|size|refs 的 sha256**（存在 `gen_meta.json` 的 `key`）：
+  没变 → 直接用现成图（`cached[]`，不花 credits）；改了 prompt 才重出（`generated[]`）。
+- **不进 `tests/all.lua`**：出图花钱，回归链里放它会无人值守时烧 credits（`tests/world.lua` 才是纯渲染判据，不花钱）。
+
+判据（实测）：
+```
+luajit tests/worldgen.lua
+→ {"ok":true,"gen_count":1,"cached":[{"name":"gen_battlefield","sha256":"67474297…"}],
+   "render":{"counts":{"bg":1,"grid":1,"sprites":2,"dots":1,"lights":1,"hud":1,"frames":16},
+             "identical":true,"sha":"58a87717…c240c"},
+   "shot":"out/worldgen/world/a/a.png","exit_code":0}
+```
+第一次跑 `generated[1]` 有值（真出图，0.12 credits），第二次跑 `cached[1]`（0 花费），
+两次 `render.identical=true`。图见 `out/worldgen/world/a/a.png`（新生成的战场地面 + 两个骑士 + 格子 + HUD）。
+
+**本地出图（免费）已接上，API 只作后备（2027-01-01）**——
+用户指出本机已有 `/opt/static_comfyui`（Static ComfyUI + stable-diffusion.cpp）：
+`/opt/static_comfyui/cpp/sd/build/img_hires`（Z-Image diffuser + Qwen3-4B LLM 编码器 + ae.safetensors VAE）。
+实测 640×360 / 8 步 / cfg 1.0 → **11–15s 一张**（RTX 3080），零 credits。
+
+`tests/worldgen.lua` 现在按 `gen.engine` 分派：`"local"` / `"api"`，不写则
+**本地可达就本地、否则 apimart**（`local_available()` 看 `img_hires` 与 diffusion gguf 在不在）。
+缓存键第一段就是 engine（换引擎不会误用旧图）。`world/*.json` 不用改（`gen` 块照旧）。
+
+三个实测坑（都是硬错误，不记就会再踩）：
+- **必须给 `GGML_BACKEND_PATH=/opt/sd/build-dl/bin/libggml-cuda.so` +
+  `LD_LIBRARY_PATH=/opt/sd/build-dl/bin:/opt/static_comfyui/cpp/sd/build`**，否则 ggml 动态后端
+  找不到 CUDA 插件 → `No devices found!` + `failed to initialize diffusion backend`（0.15s 就失败）。
+- **必须给 `--no-quality-prefix`**：`img_hires.cpp:562` 默认把
+  `masterpiece, …, professional portrait, medium shot, realistic skin texture` 拼到提示词前面，
+  于是「俯视战场」会画成一张**人脸大特写**（实测过，一眼就是它）。另外 `--no-quality-prefix`
+  是**旗标**（不带值），写成 `"--no-quality-prefix \"prompt\""` 会被当成一个 prompt 字面量 → 跑成
+  打印 usage 并 rc=1（第二次踩）。
+- img1.sh 默认的 `z_image_turbo-Q5_K_M.gguf` 本机没有，实际在的是 `z_image_turbo-Q8_K_M.gguf`。
+
+判据：
+```
+luajit tests/worldgen.lua            # 第一次 generated（engine=local，~11s，0 credits）
+→ {"ok":true,"generated":[{"engine":"local","sha256":"61e5776b…"}],
+   "render":{"counts":{"bg":1,…,"sprites":2},"identical":true,"sha":"401e09b9…"}}
+luajit tests/worldgen.lua            # 第二次 cached（0 花费）
+→ {"ok":true,"cached":[{"sha256":"61e5776b…"}],"generated":[]}
+luajit tests/world.lua               # 纯渲染判据仍全绿（sha b9976868…，与是否出图无关）
+```
+质量上本地 Z-Image 8 步不如 apimart 的 nano-banana（地面纹理更糊、道具靠边），但**免费 + 离线 + 11s**
+够用来做占位/迭代；要高质量再 `gen.engine="api"` 显式走付费。
