@@ -1141,21 +1141,21 @@ function _ready()
 		end
 		return got
 	end
+	-- 顺序：knight_walk16（4x4 表切的、步幅大）→ knwalkgif16（老 GIF 转的、步幅小）→ 4 帧兜底
 	local wmeas = new_meas()
-	local ngot = load_frames("res://assets/knwalkgif16/knwalkgif_%d.png", 16, wmeas)
+	local ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16, wmeas)
+	if ngot > 0 then
+		walk_frames_src = "knight_walk16"
+	end
 	if ngot == 0 then
 		wmeas = new_meas()
-		ngot = load_frames("res://assets/knight_walk16/knight_%d.png", 16, wmeas)
-		if ngot > 0 then
-			walk_frames_src = "knight_walk16"
-		end
+		ngot = load_frames("res://assets/knwalkgif16/knwalkgif_%d.png", 16, wmeas)
+		if ngot > 0 then walk_frames_src = "knwalkgif16" end
 	end
 	if ngot == 0 then
 		wmeas = new_meas()
 		ngot = load_frames("res://assets/knight_walk_%d.png", 4, wmeas)
 		walk_frames_src = "legacy4"
-	elseif walk_frames_src == "?" then
-		walk_frames_src = "knwalkgif16"
 	end
 	-- 尺度现在从图里量（cell 是什么、角色多大都不影响）：最高的那帧 = WALK_VIS_H px
 	WALK_SCALE, WALK_FEET_DY = meas_scale(wmeas, WALK_VIS_H, WALK_BBOX_H, WALK_FEET_DY)

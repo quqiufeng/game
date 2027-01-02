@@ -61,6 +61,89 @@ int game_slice_bbox(const uint8_t *src, int sw, int sh, int cols, int rows, int 
 	return 1;
 }
 
+/* 内容分带切格（2027-01-02）：Nano 出的 4x4 表**并不严格等分** —— 人物会越过 1/4 格线
+ * （实测 mvfront2 第 0 行内容到 y=267，等分线是 256）→ 按等分硬切会把上一行的脚切进下一格
+ * 顶部（实测 knight_walk_front16 第 4..15 帧顶行 y=0 有棕色靴子残留），同时削掉本行脚底。
+ * 这里按「白色间隙」找内容带：先按行投影切 rows 条，每条再按列投影切 cols 列；
+ * 数字正好对上（==cols*rows）才算数，否则返回 0（调用方回退等分网格）。
+ * out 每格 5 个 int：x0,y0,x1,y1（半开，整张图坐标）+ opaque 像素数。 */
+int game_slice_cells(const uint8_t *src, int sw, int sh, int cols, int rows,
+		int bg_thresh, int *out) {
+	if (!src || !out || sw <= 0 || sh <= 0 || cols <= 0 || rows <= 0) return 0;
+	if (cols * rows > 64 || rows > 64 || cols > 64) return 0;
+	uint8_t *rmask = (uint8_t *)malloc((size_t)sh);
+	int *rbands = (int *)malloc(sizeof(int) * 2 * (size_t)rows);
+	int *cbands = (int *)malloc(sizeof(int) * 2 * (size_t)cols);
+	if (!rmask || !rbands || !cbands) { free(rmask); free(rbands); free(cbands); return 0; }
+	for (int y = 0; y < sh; y++) {
+		const uint8_t *row = src + (size_t)y * sw * 4;
+		int hit = 0;
+		for (int x = 0; x < sw; x++) {
+			if (bg_alpha(row + (size_t)x * 4, bg_thresh) > 8) { hit = 1; break; }
+		}
+		rmask[y] = (uint8_t)hit;
+	}
+	int nrb = 0, s = -1, bad = 0;
+	for (int y = 0; y < sh; y++) {
+		if (rmask[y] && s < 0) s = y;
+		if (!rmask[y] && s >= 0) {
+			if (nrb >= rows) { bad = 1; break; }
+			rbands[2 * nrb] = s; rbands[2 * nrb + 1] = y; nrb++; s = -1;
+		}
+	}
+	if (!bad && s >= 0) {
+		if (nrb >= rows) bad = 1;
+		else { rbands[2 * nrb] = s; rbands[2 * nrb + 1] = sh; nrb++; }
+	}
+	free(rmask);
+	if (bad || nrb != rows) { free(rbands); free(cbands); return 0; }
+	for (int r = 0; r < rows; r++) {
+		int by0 = rbands[2 * r], by1 = rbands[2 * r + 1];
+		int ncb = 0, cs = -1, cbad = 0;
+		for (int x = 0; x < sw; x++) {
+			int hit = 0;
+			for (int y = by0; y < by1; y++) {
+				const uint8_t *sp = src + ((size_t)y * sw + x) * 4;
+				if (bg_alpha(sp, bg_thresh) > 8) { hit = 1; break; }
+			}
+			if (hit && cs < 0) cs = x;
+			if (!hit && cs >= 0) {
+				if (ncb >= cols) { cbad = 1; break; }
+				cbands[2 * ncb] = cs; cbands[2 * ncb + 1] = x; ncb++; cs = -1;
+			}
+		}
+		if (!cbad && cs >= 0) {
+			if (ncb >= cols) cbad = 1;
+			else { cbands[2 * ncb] = cs; cbands[2 * ncb + 1] = sw; ncb++; }
+		}
+		if (cbad || ncb != cols) { free(rbands); free(cbands); return 0; }
+		for (int c = 0; c < cols; c++) {
+			int bx0 = cbands[2 * c], bx1 = cbands[2 * c + 1];
+			int tx0 = sw, ty0 = sh, tx1 = -1, ty1 = -1, n = 0;
+			for (int y = by0; y < by1; y++) {
+				const uint8_t *row = src + ((size_t)y * sw + bx0) * 4;
+				for (int x = 0; x < bx1 - bx0; x++) {
+					if (bg_alpha(row + (size_t)x * 4, bg_thresh) > 8) {
+						int gx = bx0 + x;
+						if (gx < tx0) tx0 = gx;
+						if (gx > tx1) tx1 = gx;
+						if (y < ty0) ty0 = y;
+						if (y > ty1) ty1 = y;
+						n++;
+					}
+				}
+			}
+			if (n == 0) { free(rbands); free(cbands); return 0; }
+			int idx = (r * cols + c) * 5;
+			out[idx + 0] = tx0; out[idx + 1] = ty0;
+			out[idx + 2] = tx1 + 1; out[idx + 3] = ty1 + 1;
+			out[idx + 4] = n;
+		}
+	}
+	free(rbands); free(cbands);
+	return cols * rows;
+}
+
 /* 把一格按 source 包围盒（bx0,by0,bx1,by1，整张图坐标）缩进 out_w x out_h：
  *   统一 scale（两轴同一个值，别拉伸）→ 脚底贴 out_h - bottom_pad，水平居中。
  * dst 是 out_w*out_h*4 的 RGBA8，调用方预填 0（或这里全填 0）。

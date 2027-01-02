@@ -2344,3 +2344,15 @@ world.json 里 `"toon": false` / `"outline": 0.01` 可覆盖。
 **门禁**：`luajit tests/world3d.lua` → `ok=true`（`same_cam_identical=true`，sha 随贴图/着色器换过两版）；
 `luajit tests/lint.lua` → `LINT PASS`；`luajit tests/all.lua` → **10 阶段全 ok**
 （lint / lint_selftest / portable / snapshot / selftest / offscreen / world / worldstream / world3d / gate）。
+
+**坑：Nano 的 4×4 表**不等分** → 等分硬切会把上一行的脚切进下一格顶部（2027-01-02 修）**。
+现象：`knight_walk_front16` / `knight_walk_back16` / `knight_turn16` 第 4..15 帧**顶部 y=0 有棕色靴子残留**
+（看着像「别的角色混进来了」）。根因是 `game_slice_bbox` 按 `sw/cols, sh/rows` 等分切格，
+而 Nano 出的人物会越过 1/4 格线（实测 `out/mvfront2` 行带 = 26..268，等分线 256 → 上一行溢出 12px 的脚
+落到下一格前 14 行）。
+修法：`native/slice.c` 新增 `game_slice_cells`（ABI 3→4）——**按白色间隙找内容带**：先按行投影切
+`rows` 条，每条再按列投影切 `cols` 列，每格 bbox 取带内实际非背景像素；带数 ≠ `cols*rows` 就返回 0，
+`godot/tests/slice.lua` 回退老的等分网格（`slice_bbox`）。判据：重切后
+`顶行 min ≥ 22`（`knight_walk16`）/ `≥5`（front）/ `≥0`（back，盔缨本来顶到边）/ `≥14`（turn16），
+三个门禁全 PASS。**画面因此变了 → `gate --name demo2 --bless` 显式重掷 golden**（原因就是去掉了残留，
+不是调渲染参数）。切完必看：`python3` 逐帧算 alpha 顶行，`min(tops)` 掉到 0 就说明还有上一行的东西溢进来。

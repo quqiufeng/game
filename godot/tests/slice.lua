@@ -56,17 +56,28 @@ function _initialize()
 	local ncells = cols * rows
 	local bboxes, opaque = {}, 0
 	local maxbw, maxbh = 1, 1
-	for i = 0, ncells - 1 do
-		local b = nat.slice_bbox(src, sw, sh, cols, rows, i, bg_thresh)
-		if b == nil then
-			die(string.format("第 %d 格是空的（白底？cols/rows 数错了？）", i), 3)
-			return
+	-- 先按「内容分带」切（Nano 的 4x4 表不等分：人物会越过 1/4 格线，等分硬切会把上一行的脚
+	-- 切进下一格顶部、同时削掉本行脚底）；带数对不上（==cols*rows）才回退等分网格。
+	local cells = nat.slice_cells and nat.slice_cells(src, sw, sh, cols, rows, bg_thresh) or nil
+	if cells == nil then
+		cells = {}
+		for i = 0, ncells - 1 do
+			local b = nat.slice_bbox(src, sw, sh, cols, rows, i, bg_thresh)
+			if b == nil then
+				die(string.format("第 %d 格是空的（白底？cols/rows 数错了？）", i), 3)
+				return
+			end
+			cells[i + 1] = b
 		end
+	end
+	for i = 0, ncells - 1 do
+		local b = cells[i + 1]
 		bboxes[i] = b
 		opaque = opaque + b[5]
 		if b[3] - b[1] > maxbw then maxbw = b[3] - b[1] end
 		if b[4] - b[2] > maxbh then maxbh = b[4] - b[2] end
 	end
+	-- 上面 cells 里 1-based；后面用 bboxes[0..ncells-1]（0-based），保持原约定
 
 	-- 统一缩放（所有帧同一个 scale，走路才不会一帧大、一帧小）
 	local avail_h = cell_h - bottom_pad

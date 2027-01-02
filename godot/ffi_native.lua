@@ -20,9 +20,9 @@ local M = {}
 -- ABI = native/libgame_native.so 的 game_native_version() 期望值；
 -- REQUIRED_SYMS = cdef 里声明的**全部**导出符号，加载时逐个摸一遍（少一个就整模块判失败）。
 -- 加新 C 内核的流程：cdef 加声明 → 这里加符号名 → 下面加包装函数（别让调用方碰 nat.lib）。
-local ABI = 3
+local ABI = 4
 local REQUIRED_SYMS = {
-	"game_native_version", "game_pixdiff_stats", "game_slice_bbox", "game_slice_frame",
+	"game_native_version", "game_pixdiff_stats", "game_slice_bbox", "game_slice_frame", "game_slice_cells",
 	"game_norm_scan", "game_norm_frame", "game_vid2sprite",
 }
 
@@ -73,6 +73,8 @@ local function try_load()
 			int x0, int y0, int x1, int y1, double *out);
 		int game_slice_bbox(const uint8_t *src, int sw, int sh, int cols, int rows, int idx,
 			int bg_thresh, int *out);
+		int game_slice_cells(const uint8_t *src, int sw, int sh, int cols, int rows,
+			int bg_thresh, int *out);
 		int game_slice_frame(const uint8_t *src, int sw, int sh, int bg_thresh,
 			int bx0, int by0, int bx1, int by1,
 			int out_w, int out_h, double scale, int bottom_pad, uint8_t *dst);
@@ -112,7 +114,7 @@ if not loaded then
 	io.stderr:write("[ffi_native] " .. tostring(lerr) .. "\n")
 	-- 桩：一律返回 nil（调用方按约定回退纯 Lua），vid2sprite 的 rc 给 5=内核不可用
 	local function noop() return nil end
-	for _, n in ipairs({ "pixdiff_stats", "slice_bbox", "slice_frame", "norm_scan", "norm_frame" }) do
+	for _, n in ipairs({ "pixdiff_stats", "slice_bbox", "slice_cells", "slice_frame", "norm_scan", "norm_frame" }) do
 		M[n] = noop
 	end
 	M.vid2sprite = function() return nil, 5 end
@@ -149,6 +151,24 @@ function M.slice_bbox(src, sw, sh, cols, rows, idx, bg_thresh)
 		return nil
 	end
 	return { bbox_out[0], bbox_out[1], bbox_out[2], bbox_out[3], bbox_out[4] }
+end
+
+-- 内容分带切格：按白色间隙切出 cols x rows 个内容带（Nano 的 4x4 表不等分，等分硬切会把上一行
+-- 的脚切进下一格顶部）。返回 { {x0,y0,x1,y1,opaque}, ... }；带数对不上返回 nil（调用方回退等分网格）
+local cells_out = ffi.new("int[?]", 5 * 64)
+function M.slice_cells(src, sw, sh, cols, rows, bg_thresh)
+	local p = ffi.cast("const uint8_t *", src)
+	local n = lib.game_slice_cells(p, sw, sh, cols, rows, bg_thresh or 238, cells_out)
+	ffi.gc(p, nil)
+	if n <= 0 then
+		return nil
+	end
+	local t = {}
+	for i = 0, n - 1 do
+		t[#t + 1] = { cells_out[i * 5 + 0], cells_out[i * 5 + 1],
+			cells_out[i * 5 + 2], cells_out[i * 5 + 3], cells_out[i * 5 + 4] }
+	end
+	return t
 end
 
 -- 把一格按包围盒缩进 out_w x out_h（统一 scale，脚底对齐，水平居中）→ 返回 RGBA8 Lua 字符串

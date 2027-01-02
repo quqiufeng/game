@@ -102,4 +102,4 @@ int game_pixdiff_stats(const uint8_t *da, const uint8_t *db, int w, int h,
 }
 
 /* 0 字节的代价：库里带一个版本号，Lua 侧拿它确认 .so 和头文件版本对得上（换 ABI 时改它） */
-int game_native_version(void) { return 3; }  /* 2: slice.c 精灵表切片；3: vidsprite.c 视频→精灵表 */
+int game_native_version(void) { return 4; }  /* 2: slice.c 精灵表切片；3: vidsprite.c 视频→精灵表；4: 内容分带切格 game_slice_cells */
