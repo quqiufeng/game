@@ -35,6 +35,8 @@
       "asset": "knight_walk16",
       "pattern": "res://assets/knight_walk16/knight_%d.png",
       "count": 16,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24,
       "pos": [
         560,
         34,
@@ -42,77 +44,103 @@
       ],
       "visible_h": 76,
       "pixel_size": 1.0,
-      "walk_speed": 90,
-      "walk_range": 110,
-      "walk_dx": 1,
-      "walk_dz": 0,
-      "phase": 0.0,
       "fps": 12,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24
+      "patrol": {
+        "radius": 150,
+        "points": 5,
+        "speed": 78,
+        "turn_rate": 360,
+        "seed": 11,
+        "heading": 0
+      },
+      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+      "front_count": 16,
+      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+      "back_count": 16
     },
     {
       "id": "knight_b",
       "asset": "knight_walk16",
       "pattern": "res://assets/knight_walk16/knight_%d.png",
       "count": 16,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24,
       "pos": [
         720,
         34,
         560
       ],
-      "visible_h": 72,
+      "visible_h": 76,
       "pixel_size": 1.0,
-      "walk_speed": 70,
-      "walk_range": 90,
-      "walk_dx": 0,
-      "walk_dz": 1,
-      "phase": 0.9,
       "fps": 12,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24
+      "patrol": {
+        "radius": 130,
+        "points": 5,
+        "speed": 66,
+        "turn_rate": 320,
+        "seed": 29,
+        "heading": 110
+      },
+      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+      "front_count": 16,
+      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+      "back_count": 16
     },
     {
       "id": "knight_c",
       "asset": "knight_walk16",
       "pattern": "res://assets/knight_walk16/knight_%d.png",
       "count": 16,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24,
       "pos": [
         540,
         34,
         720
       ],
-      "visible_h": 72,
+      "visible_h": 76,
       "pixel_size": 1.0,
-      "walk_speed": 60,
-      "walk_range": 80,
-      "walk_dx": 1,
-      "walk_dz": 1,
-      "phase": 1.7,
       "fps": 12,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24
+      "patrol": {
+        "radius": 140,
+        "points": 6,
+        "speed": 84,
+        "turn_rate": 400,
+        "seed": 47,
+        "heading": 180
+      },
+      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+      "front_count": 16,
+      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+      "back_count": 16
     },
     {
       "id": "knight_d",
       "asset": "knight_walk16",
       "pattern": "res://assets/knight_walk16/knight_%d.png",
       "count": 16,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24,
       "pos": [
         760,
         34,
         730
       ],
-      "visible_h": 72,
+      "visible_h": 76,
       "pixel_size": 1.0,
-      "walk_speed": 80,
-      "walk_range": 100,
-      "walk_dx": 0,
-      "walk_dz": 1,
-      "phase": 2.4,
       "fps": 12,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24
+      "patrol": {
+        "radius": 120,
+        "points": 5,
+        "speed": 70,
+        "turn_rate": 300,
+        "seed": 71,
+        "heading": 270
+      },
+      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+      "front_count": 16,
+      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+      "back_count": 16
     }
   ]
 }

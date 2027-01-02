@@ -24,6 +24,19 @@ local function rnd(state, mod)
 	return lcg(state) % mod
 end
 
+local function make_patrol(seed, x, z, radius, count)
+	local pts = {}
+	local st = math.max(1, math.floor(seed or 1)) % 2147483646
+	for i = 1, count do
+		st = lcg((st + 1013) % 2147483647)
+		local a = (st % 3600) / 3600 * 2 * math.pi
+		st = lcg((st + 7919) % 2147483647)
+		local r = radius * (0.45 + 0.55 * ((st % 1000) / 1000))
+		pts[#pts + 1] = { x = x + math.cos(a) * r, z = z + math.sin(a) * r }
+	end
+	return pts
+end
+
 local function chunk_seed(seed, cx, cy)
 	local M = 2147483646
 	local s = ((tonumber(seed) or 1) % M + M) % M + 1
@@ -304,6 +317,14 @@ local function build_world(root)
 					turn_frames = load_sprite_tex(s.turn_pattern, math.floor(tonumber(s.turn_count) or 24))
 					turn_n = math.max(1, #turn_frames)
 				end
+				-- 四向走路帧集：pattern=侧面(+X)；front_pattern=正面(朝镜头)；back_pattern=背面(背对镜头)
+				local front_frames, back_frames = nil, nil
+				if s.front_pattern then
+					front_frames = load_sprite_tex(s.front_pattern, math.floor(tonumber(s.front_count) or 16))
+				end
+				if s.back_pattern then
+					back_frames = load_sprite_tex(s.back_pattern, math.floor(tonumber(s.back_count) or 16))
+				end
 				built.live_sprites[#built.live_sprites + 1] = {
 					node = sp, frames = texs, n = math.max(1, #texs),
 					fps = tonumber(s.fps) or 10,
@@ -315,6 +336,7 @@ local function build_world(root)
 					dx = tonumber(s.walk_dx) or 1,
 					dz = tonumber(s.walk_dz) or 0,
 					turn_frames = turn_frames, turn_n = turn_n,
+					front_frames = front_frames, back_frames = back_frames,
 					vis_h = tonumber(s.visible_h),
 					flip = false,
 					-- 只有 turn360 帧集、没给 turn_pattern 时：帧号 = 朝向角（老行为）
@@ -322,6 +344,22 @@ local function build_world(root)
 					face_deg = tonumber(s.face_deg),
 					phase = tonumber(s.phase),
 				}
+				local rec = built.live_sprites[#built.live_sprites]
+				if s.patrol then
+					local pg = s.patrol
+					local rad = tonumber(pg.radius) or 120
+					local cnt = math.max(2, math.floor(tonumber(pg.points) or 5))
+					local pseed = tonumber(pg.seed) or (i * 7919 + 13)
+					rec.patrol = make_patrol(pseed, px, pz, rad, cnt)
+					rec.wp = math.floor(tonumber(pg.start) or 1)
+					if rec.wp < 1 or rec.wp > #rec.patrol then rec.wp = 1 end
+					rec.cx, rec.cz = px, pz
+					rec.heading = tonumber(pg.heading) or 0
+					rec.speed = tonumber(pg.speed) or 80
+					rec.turn_rate = tonumber(pg.turn_rate) or 360
+					rec.stride = tonumber(pg.stride) or (tonumber(s.visible_h) and tonumber(s.visible_h) * 0.28) or 22
+					rec.moving = false
+				end
 			end
 		end
 	end
@@ -342,6 +380,22 @@ local function set_sprite_tex(s, tex)
 	end
 end
 
+-- 四向走路：把 heading 量化到最近的 90°，选对应帧集
+--   0°=+X 侧面(原图)  90°=+Z 正面(朝镜头)  180°=-X 侧面(flip_h)  270°=-Z 背面
+-- 没有对应帧集时回退到侧面（180° 用 flip_h 镜像）
+local function pick_walk_set(s, heading, f)
+	local a = heading % 360
+	if a < 0 then a = a + 360 end
+	local q = math.floor(a / 90 + 0.5) % 4
+	local set, flip
+	if q == 1 and s.front_frames then set, flip = s.front_frames, false
+	elseif q == 3 and s.back_frames then set, flip = s.back_frames, false
+	elseif q == 2 then set, flip = s.frames, true
+	else set, flip = s.frames, false end
+	local n = math.max(1, #set)
+	return set[(f % n) + 1], flip
+end
+
 -- 朝向角 → 360° 素材帧号：素材 0=+X(右) 6=面向镜头(+Z) 12=-X 18=背向(-Z)
 -- 24 帧分一圈 → 每帧 15°；给负角也能算（取模）。
 local function heading_frame(deg, n)
@@ -351,101 +405,114 @@ local function heading_frame(deg, n)
 	return f
 end
 
--- 小兵走起来（turn360 素材 =「先转身，再走路」，纯 tick 函数 → 同帧数同画面）：
---   一个循环 = 转身180°(turn_time) → 走 walk_range(walk_time) → 转身180° → 走回来
---   heading 随循环连续增加（转身阶段每帧换一个朝向帧 → 看起来就是原地转圈），
---   位置只在走路阶段变。非 turn360 素材仍按 fps 播时间帧（老行为不变）。
-local TURN_RATE = 300   -- 转身角速度 deg/s（180° → 0.6s）
+-- ---------- 小兵 AI：巡逻路点 → 平滑转身 → 走路（纯 tick 函数，同帧数同画面） ----------
+-- 每只小兵有一圈路点（lcg 从 seed 派生，纯函数）；状态机每次 tick 走固定步长 dt=1/60：
+--   · 还没朝向下一个路点 → 原地转身（turn360 帧按 heading 取帧，角速度 turn_rate deg/s）
+--   · 朝向误差 < 3°      → 迈步走（walk 帧按**位移**推进，脚步不滑）
+-- 朝向角约定：0=+X(右) 90=+Z(朝镜头/画面下) 180=-X 270=-Z(背向)
 
+local patrol_seed = 1
+
+local function wrap180(a)
+	a = (a + 180) % 360
+	if a < 0 then a = a + 360 end
+	return a - 180
+end
+
+-- 巡逻状态机：每只小兵一个 s.state（纯 tick 派生，固定 dt，无随机/无时钟）
 function apply_sprite_tick(tick)
 	local live = built.live_sprites
 	if not live then return end
-	local t = tick / 60
+	local dt = 1 / 60
 	for i = 1, #live do
 		local s = live[i]
-		local f
-		if s.turn_frames and s.turn_n > 0 then
-			-- 混合模式：转身 = turn 帧（帧号随 heading 变）；走路 = walk 帧（时间帧，按朝向镜像）
-			local h1 = math.deg(math.atan2(s.dz, s.dx))
-			local heading, walking, along
-			if s.speed > 0 then
-				local tt = 180 / TURN_RATE
-				local wt = s.range / s.speed
-				local cyc = 2 * (tt + wt)
-				local u = (t + (s.phase or 0)) % cyc
-				if u < tt then
-					heading, walking, along = h1 - 180 + 180 * (u / tt), false, 0
-				elseif u < tt + wt then
-					heading, walking, along = h1, true, s.range * ((u - tt) / wt)
-				elseif u < 2 * tt + wt then
-					heading, walking, along = h1 + 180 * ((u - tt - wt) / tt), false, s.range
-				else
-					heading, walking, along = h1 + 180, true,
-						s.range * (1 - ((u - 2 * tt - wt) / wt))
-				end
-			else
-				heading, walking, along = s.face_deg or h1, false, 0
-			end
-			s.node.position = gs.Vector3(s.x + s.dx * along, s.y, s.z + s.dz * along)
+		if s.patrol then
+			-- ---- 巡逻模式（demo 用的就是这个）----
+			local wp = s.patrol[s.wp]
+			local dx, dz = wp.x - s.cx, wp.z - s.cz
+			local dist = math.sqrt(dx * dx + dz * dz)
+			local want = math.deg(math.atan2(dz, dx))
+			local diff = wrap180(want - s.heading)
+			local maxstep = s.turn_rate * dt
 			local tex, flip
-			if walking then
-				f = (s.frame0 + math.floor(t * s.fps)) % s.n
-				tex = s.frames[f + 1]
-				-- walk16 是面朝 +X 的侧视帧：heading 指向 -X 时左右镜像
-				flip = (math.cos(math.rad(heading)) < 0)
-			else
-				f = heading_frame(heading, s.turn_n)
-				tex = s.turn_frames[f + 1]
-				flip = false
-			end
-			if tex then
-				if tex ~= s.node.texture then set_sprite_tex(s, tex) end
-				if flip ~= s.flip then s.node.flip_h = flip; s.flip = flip end
-			end
-		elseif s.turn360 then
-			local h1 = math.deg(math.atan2(s.dz, s.dx))   -- 目标朝向
-			local heading, along, walking
-			if s.speed > 0 then
-				local tt = 180 / TURN_RATE
-				local wt = s.range / s.speed
-				local cyc = 2 * (tt + wt)
-				-- 每只错开相位，别一起转（用 tick 派生的固定偏移，确定性不变）
-				local ph = s.phase or 0
-				local u = (t + ph) % cyc
-				if u < tt then                       -- 原地转：h1-180 → h1
-					heading = h1 - 180 + 180 * (u / tt)
-					along, walking = 0, false
-				elseif u < tt + wt then              -- 走过去
-					heading = h1
-					along, walking = s.range * ((u - tt) / wt), true
-				elseif u < 2 * tt + wt then          -- 原地转：h1 → h1+180
-					heading = h1 + 180 * ((u - tt - wt) / tt)
-					along, walking = s.range, false
-				else                                 -- 走回来
-					heading = h1 + 180
-					along, walking = s.range * (1 - ((u - 2 * tt - wt) / wt)), true
+			if math.abs(diff) > 3 then
+				-- 原地转身：位置不动，朝向一点点转过去
+				s.heading = s.heading + math.max(-maxstep, math.min(maxstep, diff))
+				s.moving = false
+				if s.turn_frames and s.turn_n > 0 then
+					tex = s.turn_frames[heading_frame(s.heading, s.turn_n) + 1]
+					flip = false
+				else
+					tex = s.frames[s.cur + 1]
+					flip = math.cos(math.rad(s.heading)) < 0
 				end
 			else
-				heading = s.face_deg or h1
-				along, walking = 0, false
+				s.heading = want
+				if dist <= 0.5 then
+					-- 到点：下一个路点（回绕）
+					s.wp = s.wp % #s.patrol + 1
+					s.moving = false
+					tex, flip = pick_walk_set(s, s.heading, s.cur)
+				else
+					local move = math.min(dist, s.speed * dt)
+					s.cx = s.cx + dx / dist * move
+					s.cz = s.cz + dz / dist * move
+					s.trav = (s.trav or 0) + move
+					-- 走路帧由**位移**推进：每步 s.stride px、walk16 的 n 帧 = 2 步 → 脚不滑
+					local f = math.floor(s.trav / s.stride * (s.n * 0.5)) % s.n
+					s.cur = f
+					-- 四向：按朝向选 侧面/正面/背面 帧集（同一 f，换向时步态相位不跳）
+					tex, flip = pick_walk_set(s, s.heading, f)
+					s.moving = true
+				end
 			end
-			s.node.position = gs.Vector3(s.x + s.dx * along, s.y, s.z + s.dz * along)
-			s.walking = walking
-			f = heading_frame(heading, s.n)
+			s.node.position = gs.Vector3(s.cx, s.y, s.cz)
+			if tex and tex ~= s.node.texture then set_sprite_tex(s, tex) end
+			if flip ~= nil and flip ~= s.flip then s.node.flip_h = flip; s.flip = flip end
 		else
-			local along = 0
-			if s.speed > 0 then
-				along = (t * s.speed) % (s.range * 2)
-				if along > s.range then along = s.range * 2 - along end
+			-- ---- 老的线性往返模式（兼容 world.json 没写 patrol 的 demo）----
+			local t = tick * dt
+			local f
+			if s.turn_frames and s.turn_n > 0 then
+				local h1 = math.deg(math.atan2(s.dz, s.dx))
+				local heading, walking, along
+				if s.speed > 0 then
+					local tt = 180 / TURN_RATE
+					local wt = s.range / s.speed
+					local cyc = 2 * (tt + wt)
+					local u = (t + (s.phase or 0)) % cyc
+					if u < tt then heading, walking, along = h1 - 180 + 180 * (u / tt), false, 0
+					elseif u < tt + wt then heading, walking, along = h1, true, s.range * ((u - tt) / wt)
+					elseif u < 2 * tt + wt then heading, walking, along = h1 + 180 * ((u - tt - wt) / tt), false, s.range
+					else heading, walking, along = h1 + 180, true, s.range * (1 - ((u - 2 * tt - wt) / wt)) end
+				else
+					heading, walking, along = s.face_deg or math.deg(math.atan2(s.dz, s.dx)), false, 0
+				end
 				s.node.position = gs.Vector3(s.x + s.dx * along, s.y, s.z + s.dz * along)
-			end
-			f = (s.frame0 + math.floor(tick * s.fps / 60)) % s.n
-		end
-		if not (s.turn_frames and s.turn_n > 0) then
-			if f ~= s.cur then
-				local tx = s.frames[(f or 0) + 1]
-				if tx then set_sprite_tex(s, tx) end
-				s.cur = f
+				local tex, flip
+				if walking then
+					f = (s.frame0 + math.floor(t * s.fps)) % s.n
+					tex = s.frames[f + 1]
+					flip = math.cos(math.rad(heading)) < 0
+				else
+					tex = s.turn_frames[heading_frame(heading, s.turn_n) + 1]
+					flip = false
+				end
+				if tex and tex ~= s.node.texture then set_sprite_tex(s, tex) end
+				if flip ~= s.flip then s.node.flip_h = flip; s.flip = flip end
+			else
+				local along = 0
+				if s.speed > 0 then
+					along = (t * s.speed) % (s.range * 2)
+					if along > s.range then along = s.range * 2 - along end
+					s.node.position = gs.Vector3(s.x + s.dx * along, s.y, s.z + s.dz * along)
+				end
+				f = (s.frame0 + math.floor(tick * s.fps / 60)) % s.n
+				if f ~= s.cur then
+					local tx = s.frames[(f or 0) + 1]
+					if tx then set_sprite_tex(s, tx) end
+					s.cur = f
+				end
 			end
 		end
 	end

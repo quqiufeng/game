@@ -14,6 +14,7 @@ AI agent 友好的游戏开发 / 测试 / UI 测试流程 —— 设计文档 + 
 | [`AGENTS.md`](AGENTS.md) | **项目约束（AI-agent 优先；性能最佳实践，实测验证过的）**：§0 铁律（量法/门禁判据/lens 查引擎）· §2 投影层 dirty+`gs.bulk` · §4 `native/` C+FFI · §5 fork 引擎 · **§8 全自动开发→测试→UI 验证流程**（一条命令一行 JSON、归因表、UI 数字优先）。**动手前先读它** |
 | [`design.md`](design.md) | **主文档**：LuaJIT FFI + Lua 逻辑层，Godot 4.8 官方二进制做渲染/输入/出帧；四条选型路线、会话契约、七层门禁、崩溃隔离、里程碑 M0–M6、素材生成链路 |
 | `*.gif` | 动画素材生成链路的**实测产物**（16 帧 / 512×512，4×4 接触表）：knight（骑士）、viking（维京）、diffwalk（动作幅度） |
+| [`3d_route.md`](3d_route.md) | **3D 角色方案（「最佳效果」路线）**：本地 image→3D（Hunyuan3D-2.1 on `/data/venv` 的 CUDA）→ Blender 修模/绑骨/走路循环 → Godot toon 着色器；保底 = 2D 8 方向 sprite。含本机环境实测、模型对比、决策记录 |
 | [`GODOT_ARCH.md`](GODOT_ARCH.md) | **引擎速查（结合 `lens` 命令）**：索引在 `~/.local/share/lite/codesearch/godot-4.8-stable`；想问什么→敲哪条 lens（locate/grep/peek/context）；我们改过哪几个文件；引擎骨架谁调谁；坑（path 必须给仓库根、`modules/luajit` 不在 ctags 符号表里） |
 | `gd_a.png` / `gd_mov5.png` | Godot 4.8 探针截图（headless 断言 + 输入注入 + 视口截图 实测） |
 

@@ -2272,3 +2272,33 @@ luajit tests/world3d.lua
 
 判据仍 `luajit tests/world3d.lua` 全绿（sha 更新）。实测截图 `out/demo3d/mseq.png`（隔 0.18s，腿在迈）
 与 `nseq.png`（隔 0.42s，转身帧 → 走路帧 → 走出画面）。
+
+#### 12.31.4 小兵巡逻：平滑转身 + 位移驱动走路帧（2027-01-02）
+
+用户：「最基本的 小兵在地图里走来走去 看上去自然 流畅 可以转向 走路」。
+换成**路点巡逻状态机**（json 里小兵给 `patrol: {radius, points, speed, turn_rate, seed, heading}`）：
+
+- 路点：`make_patrol(seed, x, z, radius, count)` 用 lcg 在出生点周围撒 `points` 个点（纯函数，同 seed 同轨迹）
+- 状态机每 tick 固定 `dt=1/60`（纯 tick 函数 → 同帧数同画面）：
+  - `|wrap180(want - heading)| > 3°` → **原地转身**：`heading += clamp(diff, ±turn_rate*dt)`，位置不动；
+    帧用 `turn360` 转身帧集按 `heading` 取帧（看不见脚动但朝向在转，符合「原地转身」）
+  - 否则 → **迈步走**：位置沿 headed 方向前移 `speed*dt`；走路帧由**累计位移**推进
+    `f = floor(trav / stride * (n*0.5)) % n`（walk16 的 16 帧 = 2 个完整步态 → 一步 8 帧，脚不滑）
+  - 到点（<0.5px）→ `wp = wp % n + 1`
+- 朝向角约定：0=+X(右)、90=+Z(朝镜头)、180=-X、270=-Z(背向)；走路帧按 `cos(heading)<0` 做 `flip_h`
+- 老的单线往返模式保留（兼容没写 `patrol` 的 world json）
+
+坑：`make_patrol` 是 `local function`，定义必须放在 `_ready`（调用它的 build_world）**之前** ——
+Lua 的函数值在词法位置才绑定，写在后面就是 `attempt to call global 'make_patrol' (a nil value)`
+（实测：报错被 gate 的 log 层抓到 exit 16）。已挪到 `lcg` 后面。
+
+实测：`out/demo3d/pseq.png`（4s 内 8 帧，隔 0.5s）四只小兵各自沿不同方向走动、到点转身再走。
+`luajit tests/world3d.lua` 全绿（sha 变，因为初始帧变了）。
+
+#### 12.31.5 3D 角色方案文档（2027-01-02）
+
+小兵「自然流畅走来走去」的长期主线与保底路线单独成文：**`3d_route.md`**
+（本地 image→3D Hunyuan3D-2.1 → Blender → Godot toon 着色器 为主线；
+8 方向 2D sprite 为保底，只差右前/右后 2 套）。含本机环境实测
+（GPU 必须用 `/data/venv/bin/python`，系统 python3 是 CPU-only）、
+候选模型对比表、逐步命令与「生成后看一眼网格，不行立刻切 B」的判断点。
