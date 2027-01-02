@@ -266,7 +266,7 @@ if not url then
       ref_rel = "world/refs/sq_" .. sha_mod.sha256(bytes):sub(1, 8) .. ".png"
     end
   end
-  if ref_rel and sh("git cat-file -e HEAD:" .. ref_rel .. " && echo YES"):find("YES") then
+  if ref_rel and sh("git cat-file -e HEAD:" .. ref_rel .. " 2>/dev/null && echo YES"):find("YES") then
     local remote = (sh("git remote get-url origin"):gsub("%s+$", ""))
     local owner, repo = remote:match("github%.com[:/]([^/]+)/([^/]+)%.git$")
       or remote:match("github%.com[:/]([^/]+)/([^/]+)$")
