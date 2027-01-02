@@ -72,6 +72,8 @@ if not opt.fast then
   stage("selftest", "cd " .. string.format("%q", ROOT) .. " && luajit tests/selftest.lua", 17)
   stage("offscreen", "cd " .. string.format("%q", ROOT) .. " && luajit tests/offscreen.lua", 18)
   stage("world", "cd " .. string.format("%q", ROOT) .. " && luajit tests/world.lua", 18)
+  stage("worldstream", "cd " .. string.format("%q", ROOT) .. " && luajit tests/worldstream.lua", 18)
+  stage("world3d", "cd " .. string.format("%q", ROOT) .. " && luajit tests/world3d.lua", 18)
   stage("gate", string.format("cd %q && luajit tests/gate.lua --script %q --name %q",
     ROOT, SCRIPT, opt.name), nil)
 end

@@ -1,0 +1,23 @@
+{
+  "schema": "world/v1",
+  "name": "stream_demo",
+  "size": [1280, 1280],
+  "clear_color": [0.05, 0.06, 0.08, 1.0],
+  "chunks": {
+    "seed": 20270102,
+    "size": 256,
+    "view_radius": 2,
+    "near": 1,
+    "mid": 2
+  },
+  "camera": {
+    "position": [640, 640],
+    "zoom": 1.0
+  },
+  "hud": {
+    "bg": true,
+    "bg_size": [1280, 28],
+    "text": "stream world (chunks + LOD)",
+    "font_size": 14
+  }
+}

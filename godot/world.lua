@@ -169,6 +169,7 @@ local function build_world(root)
 	root.add_child(cam)
 	cam.make_current()
 	built.camera = { pos = cam.position, zoom = z }
+	built.cam_node = cam
 
 	local nbg, ngrid, nspr, ndot, nlight, nhud = 0, 0, 0, 0, 0, 0
 
@@ -338,6 +339,177 @@ local function build_world(root)
 	return built
 end
 
+-- ---------- 8) chunks：分块世界（程序生成）+ 视锥流式 + LOD ----------
+-- 世界切成 size 像素的 chunk，内容只由 (seed, cx, cy) 决定（纯函数，无 random/time）。
+-- 只有相机周围 view_radius 圈内的 chunk 才建节点；距离决定 LOD：
+--   d<=1 NEAR：地形贴图 + 每个道具一个 Sprite2D（可挂逻辑/动画）
+--   d==2 MID ：地形 + 道具烘进同一张贴图（整个 chunk 1 个节点）
+--   d>=3 FAR ：只有地形平均色（8x8 贴图）
+-- 结果是「活着的 chunk 恒等于 (2r+1)^2、节点数不随世界总尺寸涨」。
+local chunk = { root = nil, cam = nil, spec = nil, live = {}, tex = {}, cur = nil, counts = { chunks = 0, props = 0 } }
+
+local function lcg(s) return (s * 48271) % 2147483647 end
+
+local function chunk_seed(seed, cx, cy)
+	local M = 2147483646
+	local s = ((tonumber(seed) or 1) % M + M) % M + 1
+	local ax = ((cx % M) + M) % M
+	local ay = ((cy % M) + M) % M
+	s = lcg((s + ax * 7919) % 2147483647)
+	s = lcg((s + ay * 104729) % 2147483647)
+	if s == 0 then s = 1 end
+	return s
+end
+
+local CHUNK_BIOME = {
+	{ 0.19, 0.29, 0.21 },
+	{ 0.33, 0.27, 0.19 },
+	{ 0.21, 0.23, 0.29 },
+}
+
+local function chunk_data(spec, cx, cy)
+	local s = chunk_seed(spec.seed, cx, cy)
+	local bi = (s % #CHUNK_BIOME) + 1
+	local props = {}
+	local n = 3 + (s % 4)
+	for i = 1, n do
+		s = lcg((s + i * 1013) % 2147483647)
+		local px = (s % 1000) / 1000
+		s = lcg((s + i * 3571) % 2147483647)
+		local py = (s % 1000) / 1000
+		s = lcg((s + i * 977) % 2147483647)
+		props[i] = { x = px, y = py, r = 4 + (s % 5), kind = (s % 3) + 1 }
+	end
+	return { biome = bi, props = props }
+end
+
+local function chunk_tex(spec, cx, cy, lod)
+	local key = cx .. "," .. cy .. "," .. lod
+	local c = chunk.tex[key]
+	if c then return c.tex, c.res end
+	local data = chunk_data(spec, cx, cy)
+	local b = CHUNK_BIOME[data.biome]
+	local res = (lod == "far") and 8 or ((lod == "mid") and 64 or 32)
+	local img = gs.static("Image", "create", res, res, false, 5)
+	for y = 0, res - 1 do
+		for x = 0, res - 1 do
+			local h = ((x * 73856093) ~ (y * 19349663) ~ (data.biome * 83492791)) % 17
+			local d = (h - 8) * 0.004
+			img.set_pixel(x, y, gs.Color(b[1] + d, b[2] + d, b[3] + d, 1.0))
+		end
+	end
+	if lod == "mid" then
+		for i = 1, #data.props do
+			local p = data.props[i]
+			local px = math.floor(p.x * (res - 1) + 0.5)
+			local py = math.floor(p.y * (res - 1) + 0.5)
+			for dy = -1, 1 do
+				for dx = -1, 1 do
+					local xx, yy = px + dx, py + dy
+					if xx >= 0 and yy >= 0 and xx < res and yy < res then
+						img.set_pixel(xx, yy, gs.Color(0.62, 0.55, 0.36, 1.0))
+					end
+				end
+			end
+		end
+	end
+	local t = gs.new("ImageTexture")
+	t.set_image(img)
+	chunk.tex[key] = { tex = t, res = res }
+	return t, res
+end
+
+local function chunk_lod(dist, spec)
+	if dist <= math.floor(tonumber(spec.near) or 1) then return "near" end
+	if dist <= math.floor(tonumber(spec.mid) or 2) then return "mid" end
+	return "far"
+end
+
+local function build_chunk(spec, cx, cy, lod)
+	local size = math.floor(tonumber(spec.size) or 256)
+	local holder = gs.new("Node2D")
+	holder.name = string.format("Chunk_%d_%d", cx, cy)
+	holder.position = gs.Vector2(cx * size, cy * size)
+	local t, res = chunk_tex(spec, cx, cy, lod)
+	local bg = gs.new("Sprite2D")
+	bg.name = "Terrain"
+	bg.texture = t
+	bg.centered = false
+	local sc = size / res
+	bg.scale = gs.Vector2(sc, sc)
+	holder.add_child(bg)
+	local n = 0
+	if lod == "near" then
+		local data = chunk_data(spec, cx, cy)
+		for i = 1, #data.props do
+			local p = data.props[i]
+			local tex = make_disc_tex(p.r)
+			local sp = gs.new("Sprite2D")
+			sp.name = "prop" .. i
+			sp.texture = tex
+			sp.centered = true
+			sp.position = gs.Vector2(p.x * size, p.y * size)
+			sp.modulate = gs.Color(0.86, 0.78, 0.52, 1.0)
+			holder.add_child(sp)
+			n = n + 1
+		end
+	end
+	return holder, n
+end
+
+function chunk.init(root, cam, spec)
+	chunk.root = gs.new("Node2D")
+	chunk.root.name = "Chunks"
+	root.add_child(chunk.root)
+	chunk.cam = cam
+	chunk.spec = spec
+	chunk.update(true)
+end
+
+function chunk.update(force)
+	local spec = chunk.spec
+	if not spec or not chunk.cam then return end
+	local size = math.floor(tonumber(spec.size) or 256)
+	local rad = math.floor(tonumber(spec.view_radius) or 2)
+	local p = chunk.cam.position
+	local ccx = math.floor(p.x / size)
+	local ccy = math.floor(p.y / size)
+	local sig = ccx .. ":" .. ccy .. ":" .. rad
+	if not force and sig == chunk.cur then return end
+	chunk.cur = sig
+
+	-- 放掉视野外的
+	for k, h in pairs(chunk.live) do
+		local sx, sy = k:match("^(-?%d+):(-?%d+)$")
+		sx, sy = tonumber(sx), tonumber(sy)
+		local d = math.max(math.abs(sx - ccx), math.abs(sy - ccy))
+		if d > rad then
+			chunk.root.remove_child(h)
+			h.queue_free()
+			chunk.live[k] = nil
+		end
+	end
+	-- 建视野内的
+	for cy = ccy - rad, ccy + rad do
+		for cx = ccx - rad, ccx + rad do
+			local k = cx .. ":" .. cy
+			if not chunk.live[k] then
+				local d = math.max(math.abs(cx - ccx), math.abs(cy - ccy))
+				local h, n = build_chunk(spec, cx, cy, chunk_lod(d, spec))
+				chunk.root.add_child(h)
+				chunk.live[k] = h
+			end
+		end
+	end
+	local nc, np = 0, 0
+	for k, h in pairs(chunk.live) do
+		nc = nc + 1
+		np = np + (h.get_child_count() - 1)
+	end
+	chunk.counts.chunks = nc
+	chunk.counts.props = np
+end
+
 -- ---------- 场景脚本回调 ----------
 
 local shot_path = ""
@@ -392,13 +564,35 @@ function _ready()
 	if WORLD.capture then
 		capture_after = math.floor(tonumber(WORLD.capture.frame) or 3)
 	end
+	if WORLD.chunks then
+		local camspec = WORLD.camera or {}
+		local mid = WORLD.size or { 640, 360 }
+		camspec.position = camspec.position or { mid[1] * 0.5, mid[2] * 0.5 }
+		WORLD.camera = camspec
+	end
 	local info = build_world(self)
+	-- chunks：分块世界（程序生成），相机位置可被 WORLD_CAM="x,y" 覆盖（流式测试用）
+	if WORLD.chunks then
+		local sp = WORLD.chunks
+		local camov = os_env("WORLD_CAM")
+		if camov ~= "" then
+			local tx, ty = camov:match("^(-?[%d%.]+),(-?[%d%.]+)$")
+			if tx then
+				info.cam_node.position = gs.Vector2(tonumber(tx), tonumber(ty))
+				info.camera = { pos = info.cam_node.position, zoom = info.camera.zoom, override = camov }
+			end
+		end
+		chunk.init(self, info.cam_node, sp)
+		info.counts.chunks = chunk.counts.chunks
+		info.counts.chunkprops = chunk.counts.props
+	end
 	gs.connect(gs.singleton("RenderingServer"), "frame_post_draw", _on_post_draw)
-	print(string.format("[world] %s schema=%s size=%s nodes: bg=%d grid=%d sprites=%d dots=%d lights=%d hud=%d frames=%d",
+	print(string.format("[world] %s schema=%s size=%s nodes: bg=%d grid=%d sprites=%d dots=%d lights=%d hud=%d frames=%d chunks=%d chunkprops=%d",
 		wpath, tostring(WORLD.schema or "?"),
 		tostring(WORLD.size and (WORLD.size[1] .. "x" .. WORLD.size[2]) or "?"),
 		info.counts.background, info.counts.grid, info.counts.sprites, info.counts.dots,
-		info.counts.lights, info.counts.hud, info.counts.frames))
+		info.counts.lights, info.counts.hud, info.counts.frames,
+		info.counts.chunks or 0, info.counts.chunkprops or 0))
 	if dump_path ~= "" then
 		local df = io.open(dump_path, "w")
 		if df then
@@ -415,6 +609,7 @@ function _process(_delta)
 		return
 	end
 	frames_drawn = frames_drawn + 1
+	if chunk.root then chunk.update() end
 	if shot_path ~= "" and not shot_done and not shot_pending and frames_drawn >= capture_after then
 		shot_pending = true
 	end

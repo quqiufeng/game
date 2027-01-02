@@ -2156,3 +2156,119 @@ luajit tests/world.lua               # 纯渲染判据仍全绿（sha b9976868�
 ```
 质量上本地 Z-Image 8 步不如 apimart 的 nano-banana（地面纹理更糊、道具靠边），但**免费 + 离线 + 11s**
 够用来做占位/迭代；要高质量再 `gen.engine="api"` 显式走付费。
+
+### 12.30 分块世界 + 视锥流式 + LOD（回答「WebGL 世界探索游戏怎么渲染这么多场景」的落地片）（2027-01-02）
+
+`world/*.json` 新增 `chunks` 段（`seed` / `size` / `view_radius` / `near` / `mid`），
+`godot/world.lua` 第 8 节落地：**世界按 `size` px 切块，内容只由 `(seed, cx, cy)` 的纯函数生成**
+（`lcg` 线性同余，无 random / 无时间 → 同世界逐字节可复现），**只有相机 `view_radius` 圈内的
+chunk 才建节点**，距离决定三档 LOD：
+
+| 档 | 距离 | 表现 |
+|---|---|---|
+| near | `d <= near` | 地形贴图 + 每个道具一个 `Sprite2D`（可挂逻辑/动画） |
+| mid | `d <= mid` | 地形 + 道具烘进同一张贴图（整块 1 个节点） |
+| far | 其余 | 只有地形平均色（8×8 贴图） |
+
+于是**活着的 chunk 恒等于 `(2*view_radius+1)^2`，节点/道具数不随世界总尺寸涨**——
+这就是「提前把世界规划好（seed 纯函数）+ 运行时滑窗动态分布（active set + LOD）」那两条
+在真实引擎里的样子。相机每帧 `chunk.update()`，chunk 坐标没变就早退（dirty 判断），
+出视野的 `remove_child + queue_free`。
+
+`WORLD_CAM="x,y"` 环境变量可覆盖相机位置（流式判据用，不必改 json）。
+
+判据（一条命令一行 JSON + 固定退出码，已挂进 `tests/all.lua` 的 full 模式）：
+```
+luajit tests/worldstream.lua
+→ {"ok":true,"chunks_a":25,"chunks_b":25,"props_a":41,"props_b":41,
+   "same_cam_identical":true,"diff_cam_differs":true,
+   "sha_a1":"fc61033f…","sha_b1":"a9e12b85…","exit_code":0}
+```
+三条判据：① 同相机两次渲染逐字节相同（sha 相等）；② 相机挪到 3328,3328（chunk 13,13，
+完全不同的区域）后**活着的 chunk 数不变**（25=5×5）、道具数不变（41）；③ 两个位置画面不同
+（流式真换了内容，不是一张背景糊弄）。无 Vulkan → `na` + exit 0。
+
+`luajit tests/world.lua`（demo_world.json，无 chunks 段）仍全绿，sha `b9976868…` 不变。
+
+### 12.31 3D 世界（俯角透视 + 立体道具 + 分块流式 LOD）（2027-01-02）
+
+用户指出「现在的游戏世界是平面、没有角度、不是立体的」→ 新增 **`godot/world3d.lua`**
+（+ `godot/world3d.tscn`，`ISO_WORLD3D=<world.json>`），与 2D 的 `world.lua` 并存不替换：
+
+- **Camera3D 透视 + 俯角**（`camera.pitch_deg` 55°、`fov` 42°、`distance` 460），
+  配置在 `world/stream3d_world.json`：`camera.target/distance/pitch_deg/fov/sun_*`
+- **真光照**：`DirectionalLight3D`（`shadow_enabled=true`）+ `WorldEnvironment`
+  （`background_mode=1` 纯色、`ambient_light_source=2` 环境光，背光面不发黑）
+- **立体道具**（按 chunk seed 生成的 3 类）：`SphereMesh` 石块 / `BoxMesh` 石柱 /
+  `CylinderMesh` 树干 + `SphereMesh` 树冠；`StandardMaterial3D` 上色（`solid_mat` 缓存同色材质）
+- **角色仍是真帧图**：`Sprite3D` + `billboard=1`（公告板）站在 3D 世界里，
+  `visible_h` 按贴图高度换算 scale（和 2D 版同一套「画面里多高」语义）
+- **分块流式 + 三档 LOD** 与 §12.30 同构：chunk 内容只由 `(seed,cx,cy)` 的 lcg 纯函数决定；
+  只有相机注视点 `view_radius` 圈内的 chunk 建节点（活着的 chunk 恒 25=5×5）；
+  `near` 全道具立体 + 64² 地形贴图，`mid` 隔一个留一个 + 32²，`far` 只 8² 平均色地形。
+  相机每帧 `chunk_update()`，chunk 坐标没变就早退。
+- 环境变量 `WORLD_CAM="x,z"` 覆盖注视点（流式判据用，不必改 json）
+
+判据（已挂进 `tests/all.lua` full 模式）：
+```
+luajit tests/world3d.lua
+→ {"ok":true,"chunks_a":25,"chunks_b":25,"pitch_deg":55,"is_3d":true,
+   "same_cam_identical":true,"diff_cam_differs":true,"exit_code":0}
+```
+四条判据：① 同相机两次渲染逐字节相同；② 注视点挪到 (3840,3840)（chunk 15,15）后
+**活着的 chunk 数不变**；③ 两位置画面不同；④ `pitch_deg` 在 (10,89) 之间 = 真有俯角不是平面。
+
+**注意**：`godot/main.lua` 的玩法投影仍是 2D（那条跟 sim 绑着，改它要另开一刀，别顺手混进来）。
+
+#### 12.31.1 小兵走起来 + 用 360° 转身素材（2027-01-02）
+
+用户问「小兵不走吗」→ `world3d.lua` 的精灵加了 `apply_sprite_tick(frames_drawn)`：
+- 帧动画：`fps` 决定；`world/frame` 是起始帧
+- 走动：`walk_speed` px/s 沿 `(walk_dx, walk_dz)` **三角波往返**（`walk_range` 为半程），
+  纯 tick 函数（不读 delta、不用 random）→ 同帧数同画面，`tests/world3d.lua` 仍逐字节可复现
+
+用户又问「不是有 360 度旋转素材？」→ 用 **`godot/assets/knight_turn360`**（`knt360_0..23.png`
+24 帧，见 §12.15.18）替换 walk16：json 里加 `"turn360": true`，此时
+**帧号 = 朝向角**而不是时间：`heading_frame(deg, n)` = `round(deg / (360/n)) % n`，
+`deg = math.deg(math.atan2(hz, hx))`（走动方向 `(dx,dz)`；返程时 `(dx,dz)` 取反 → 自动转身 180°）；
+`face_deg` 给了就用固定朝向。素材朝向映射：**0=+X(右) 6=面向镜头(+Z) 12=-X 18=背向(-Z)**。
+
+实测（`out/demo3d/t360_a.png` / `t360_b.png`，间隔 1.5s）：四个骑士各自朝向不同、返程时转过身，
+位置也在变。`tests/world3d.lua` 仍全绿。
+
+#### 12.31.2 「先转身，再走路」（2027-01-02）
+
+用户纠正：「应该是转动后 走路」——原来 turn360 精灵是**散步方向直接定帧**（一路朝一侧、返程瞬间翻 180°），
+转过身是瞬时的、看不出「转」。改成四段循环（纯 tick 函数，`t = tick/60`）：
+
+| 阶段 | 时长 | 朝向 heading | 位置 |
+|---|---|---|---|
+| 原地转 1 | `tt = 180/TURN_RATE`（0.6s） | `h1-180` → `h1` 线性 | 不动 |
+| 走过去 | `wt = range/speed` | `h1` | `0 → range` |
+| 原地转 2 | `tt` | `h1` → `h1+180` | 停住 |
+| 走回来 | `wt` | `h1+180` | `range → 0` |
+
+`h1 = deg(atan2(dz, dx))` 是目标方向；`TURN_RATE = 300 deg/s`（24 帧素材每帧 15° → 每 ~50ms 换一帧，
+看起来就是原地转圈）。turn360 精灵现在**帧号只由 heading 决定**，转身阶段位置不动、走路阶段朝向不变。
+`phase` 字段让每只错开起始相位（不一起转），仍然是 `t + phase` 的纯函数 → 确定性不变。
+
+实测：`out/demo3d/kseq.png` 是同一位置连续 6 帧裁切（隔 0.22s），能看到朝向在换、人往右走出画面。
+`luajit tests/world3d.lua` 全绿（两次渲染逐字节相同）。
+
+#### 12.31.3 转身用转身帧、走路用走路帧（素材不齐 ≠ 没有走路帧）（2027-01-02）
+
+用户：「你就是转动一下然后就移动它了，根本没有走路，是素材不齐？」
+**不是素材不齐，是我上一版取错了帧集**：turn360 那 24 帧是**原地转身**（站姿、脚不动，
+只是朝向在变），拿它当走路帧 → 移动时脚是死的，看着就是「平移」。真正的走路循环是
+`godot/assets/knight_walk16`（16 帧 96×160，腿在交替迈步，面朝 +X 侧视）。
+
+于是 `world3d.lua` 的混合模式（json 同时给 `pattern`=走路帧集 和 `turn_pattern`=转身帧集）：
+- **转身阶段**（原地、位置不变）→ 用 `turn_pattern` 的帧，帧号由 heading 决定（`heading_frame`）
+- **走路阶段**（位置变化）→ 用 `pattern` 的帧，**按时间帧播**（`frame0 + floor(t*fps)`），
+  并按朝向左右镜像：`flip_h = cos(heading) < 0`（walk16 只画了面朝 +X 的侧视）
+- 两套素材尺寸不同（240×400 vs 96×160）→ 换贴图时按 `visible_h` **重算 scale**（`set_sprite_tex`），
+  等高不跳变
+- `turn360` 老开关还在（只有一套 turn360 帧时按 heading 取帧），但 demo 已改成混合模式
+
+判据仍 `luajit tests/world3d.lua` 全绿（sha 更新）。实测截图 `out/demo3d/mseq.png`（隔 0.18s，腿在迈）
+与 `nseq.png`（隔 0.42s，转身帧 → 走路帧 → 走出画面）。

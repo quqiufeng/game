@@ -1,0 +1,118 @@
+{
+  "schema": "world3d/v1",
+  "name": "stream3d_demo",
+  "clear_color": [
+    0.06,
+    0.075,
+    0.11,
+    1.0
+  ],
+  "camera": {
+    "target": [
+      640,
+      0,
+      640
+    ],
+    "distance": 460,
+    "pitch_deg": 55,
+    "fov": 42,
+    "far": 5000,
+    "sun_pitch": -52,
+    "sun_yaw": -38,
+    "sun_energy": 1.25,
+    "ambient": 0.55
+  },
+  "chunks": {
+    "seed": 20270102,
+    "size": 256,
+    "view_radius": 2,
+    "near": 1,
+    "mid": 2
+  },
+  "sprites": [
+    {
+      "id": "knight",
+      "asset": "knight_walk16",
+      "pattern": "res://assets/knight_walk16/knight_%d.png",
+      "count": 16,
+      "pos": [
+        560,
+        34,
+        600
+      ],
+      "visible_h": 76,
+      "pixel_size": 1.0,
+      "walk_speed": 90,
+      "walk_range": 110,
+      "walk_dx": 1,
+      "walk_dz": 0,
+      "phase": 0.0,
+      "fps": 12,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24
+    },
+    {
+      "id": "knight_b",
+      "asset": "knight_walk16",
+      "pattern": "res://assets/knight_walk16/knight_%d.png",
+      "count": 16,
+      "pos": [
+        720,
+        34,
+        560
+      ],
+      "visible_h": 72,
+      "pixel_size": 1.0,
+      "walk_speed": 70,
+      "walk_range": 90,
+      "walk_dx": 0,
+      "walk_dz": 1,
+      "phase": 0.9,
+      "fps": 12,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24
+    },
+    {
+      "id": "knight_c",
+      "asset": "knight_walk16",
+      "pattern": "res://assets/knight_walk16/knight_%d.png",
+      "count": 16,
+      "pos": [
+        540,
+        34,
+        720
+      ],
+      "visible_h": 72,
+      "pixel_size": 1.0,
+      "walk_speed": 60,
+      "walk_range": 80,
+      "walk_dx": 1,
+      "walk_dz": 1,
+      "phase": 1.7,
+      "fps": 12,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24
+    },
+    {
+      "id": "knight_d",
+      "asset": "knight_walk16",
+      "pattern": "res://assets/knight_walk16/knight_%d.png",
+      "count": 16,
+      "pos": [
+        760,
+        34,
+        730
+      ],
+      "visible_h": 72,
+      "pixel_size": 1.0,
+      "walk_speed": 80,
+      "walk_range": 100,
+      "walk_dx": 0,
+      "walk_dz": 1,
+      "phase": 2.4,
+      "fps": 12,
+      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+      "turn_count": 24
+    }
+  ]
+}
