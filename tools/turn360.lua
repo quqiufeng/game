@@ -10,12 +10,13 @@
 --            要好画质：--model seedance-2.0-fast --vres 720p（8s≈6.85 credits≈¥4.57，贵 10 倍）
 --        [--from-mp4 <已有 mp4>]   # 跳过 prep/upload/video，只重出 gif（改 gif 参数/复现，不花钱）
 --        [--frames 24] [--cell 280x356] [--install godot/assets/<名>360] [--no-sprites]
---        [--motion turn360|walk|run|attack|idle]   # 动作模板：转身 / 走路(循环) / 跑 / 挥击 / 待机
+--        [--motion turn360|walk|walk_front|walk_back|run|attack|idle]   # 动作模板：转身 / 侧走 / 朝镜头走 / 背镜头走 / 跑 / 挥击 / 待机
 --             walk|run 挑帧走「一个循环」（自动找最像的首尾对），其余走「活动段」
 --
 -- 链路（五步，一条命令）：
 --   1 prep    贴到纯色方图（人物居中占 70%；有 alpha 直接用，没有就 rembg 抠；--bg gray 默认，auto=自动挑离角色最远的底色）
---   2 upload  传到 catbox 拿公网 URL（apimart 的 video --image 只认 http/https，base64 会 400）
+--   2 upload  拿公网 URL（apimart 的 video --image 只认 http/https，base64 会 400）：
+--             优先 world/refs/sq_<sha8>.png 的 raw.githubusercontent 直链（永不过期），envs.sh 兜底
 --   3 video   apimart /videos/generations（seedance-2.0-fast，图生视频：--image 才锁得住形象）
 --   4 gif     ffmpeg 抽帧成 gif；再探键色做 chromakey 出**透明底** gif（视频本身没有 alpha）
 --   5 sprites 转身视频 → 24 帧精灵表：探键色抠底 → 帧差剖面取转动段等距挑 N 帧
@@ -76,6 +77,7 @@ while i <= #argv do
   elseif a == "--model" then o.model = argv[i + 1]; i = i + 2
   elseif a == "--vres" then o.vres = argv[i + 1]; i = i + 2
   elseif a == "--motion" then o.motion = argv[i + 1]; i = i + 2
+  elseif a == "--prompt-extra" then o.prompt_extra = argv[i + 1]; i = i + 2
   elseif a == "--from-mp4" then o.from_mp4 = argv[i + 1]; i = i + 2
   elseif a == "--frames" then o.sprite_frames = tonumber(argv[i + 1]); i = i + 2
   elseif a == "--cell" then o.cell = argv[i + 1]; i = i + 2
@@ -114,6 +116,21 @@ local MOTIONS = {
     .. " a smooth looping walk cycle, legs stepping alternately, arms swinging naturally,"
     .. " body bobbing slightly, and the last frame matches the first frame so the cycle loops seamlessly."
     .. " The character stays in the center of the frame at the same size." },
+  -- 四向走路的另外两向：同一条图生视频管线（同一张参考图/同一模型/同一 cell）→ 形象与尺寸天然统一。
+  -- 左右只出一向（walk），另一向由引擎 flip_h 镜像。
+  walk_front = { loop = true, text =
+    "The character in the reference image faces the camera directly and walks in place toward the viewer:"
+    .. " a smooth looping walk cycle seen from the FRONT view, both shoulders and the chest symmetric,"
+    .. " face and the helmet front visible straight on, legs stepping alternately (one leg forward, then the other),"
+    .. " arms swinging naturally at the sides, body bobbing slightly,"
+    .. " and the last frame matches the first frame so the cycle loops seamlessly."
+    .. " The character stays in the center of the frame at the same size, never turns around." },
+  walk_back = { loop = true, text =
+    "The character in the reference image faces away from the camera and walks in place away from the viewer:"
+    .. " a smooth looping walk cycle seen from the BACK view, we see the back of the helmet and the hair hanging down the back,"
+    .. " the back of the outfit symmetric, arms swinging at the sides, both legs alternating in a walk seen from behind,"
+    .. " body bobbing slightly, and the last frame matches the first frame so the cycle loops seamlessly."
+    .. " The character stays in the center of the frame at the same size, never turns around." },
   run = { loop = true, text =
     "The character in the reference image turns to face the right side of the frame and runs in place:"
     .. " a fast looping run cycle, legs driving forward and back, arms pumping, body leaning slightly,"
@@ -141,7 +158,7 @@ local MOTIONS = {
     .. " and the last frame matches the first frame so the loop is seamless. No walking." },
 }
 local mo = MOTIONS[o.motion]
-if not mo then fail("usage", "未知 --motion " .. tostring(o.motion) .. "（turn360|walk|run|attack|idle）", 2) end
+if not mo then fail("usage", "未知 --motion " .. tostring(o.motion) .. "（turn360|walk|walk_front|walk_back|run|attack|idle）", 2) end
 
 local mp4, credits, sq, url, keyhex
 local py = "/data/venv/bin/python"   -- 必须在分支外声明：gif 段也要用它（分支内的 local 出了 else 就没了）
@@ -226,20 +243,52 @@ if not prep_ok then fail("prep", out1:sub(-300), 3) end
 io.write(out1:match("PREP[^\n]*") or ""); io.write("\n")
 
 -- ---------- 2) upload ----------
+-- 图床只为一件事：把 sq.png 变成 apimart 能拉的 http 直链（video --image 只认 http/https，base64 会 400）。
+-- 顺序：
+--   ① 仓库里已有的 world/refs/sq_<sha8>.png → raw.githubusercontent.com 直链
+--      （内容寻址、永不过期、零上传；代价 = 图得 commit+push 进仓库）
+--   ② envs.sh 兜底（一行直链，但响应带 x-expires → 会过期，只适合临时）
+--   注：catbox / litterbox（2027-01-02 已挂，空回包）、0x0.st（关停上传）、
+--       tmpfiles（/dl/ 直链 302 回 HTML → apimart 报 Unsupported media format）都别再指望。
 local up_cache = o.out .. "/url.txt"
 do
   local f = io.open(up_cache, "r")
   if f then url = (f:read("*a") or ""):match("https://%S+"); f:close() end
 end
 if not url then
-  url = sh(string.format("curl -s -m 60 -F reqtype=fileupload -F fileToUpload=@%q https://catbox.moe/user/api.php", sq))
-    :match("https://%S+")
-  if not url then
-    -- catbox 主站会 502（实测），退到它的临时站 litterbox（1h 有效，够跑完这条视频）
-    url = sh(string.format("curl -s -m 60 -F reqtype=fileupload -F time=1h -F fileToUpload=@%q https://litterbox.catbox.moe/resources/internals/api.php", sq))
-      :match("https://%S+")
+  -- ① 内容寻址的仓库内参考图 → raw 直链（先确认 HEAD 里真有这个文件 + raw 真的 200）
+  local ok_sha, sha_mod = pcall(require, "sha256")
+  local ref_rel
+  if ok_sha then
+    local fh = io.open(sq, "rb")
+    if fh then
+      local bytes = fh:read("*a"); fh:close()
+      ref_rel = "world/refs/sq_" .. sha_mod.sha256(bytes):sub(1, 8) .. ".png"
+    end
   end
-  if not url then fail("upload", "图床上传失败（catbox + litterbox 都没拿到 URL）", 3) end
+  if ref_rel and sh("git cat-file -e HEAD:" .. ref_rel .. " && echo YES"):find("YES") then
+    local remote = (sh("git remote get-url origin"):gsub("%s+$", ""))
+    local owner, repo = remote:match("github%.com[:/]([^/]+)/([^/]+)%.git$")
+      or remote:match("github%.com[:/]([^/]+)/([^/]+)$")
+    local branch = (sh("git rev-parse --abbrev-ref HEAD"):gsub("%s+$", ""))
+    if owner and repo and branch ~= "" then
+      local cand = string.format("https://raw.githubusercontent.com/%s/%s/%s/%s",
+        owner, repo, branch, ref_rel)
+      local hdr = sh(string.format("curl -sI -m 20 %q", cand))
+      if hdr:find("HTTP/[%d%.]+ 200") and (hdr:lower():find("content%-type: image/")) then
+        url = cand
+        print("UPLOAD raw " .. ref_rel)
+      end
+    end
+  end
+  if not url then
+    -- ② envs.sh 兜底：`curl -F file=@x.png https://envs.sh` → 一行直链
+    url = sh(string.format("curl -s -m 60 -F file=@%q https://envs.sh", sq)):match("https://%S+")
+    if url then print("UPLOAD envs.sh") end
+  end
+  if not url then
+    fail("upload", "拿不到公网 URL：world/refs/sq_<sha8>.png 没进仓库（raw 需 commit+push），envs.sh 也没回直链", 3)
+  end
   local f = io.open(up_cache, "w"); f:write(url .. "\n"); f:close()
 end
 print("URL " .. url)
@@ -262,6 +311,7 @@ else
     .. " Static camera, no zoom, same character size and position, the background stays flat and even,"
     .. style_words .. " keep the exact same character design, proportions, colors and style as the reference image."
 end
+if o.prompt_extra and o.prompt_extra ~= "" then prompt = prompt .. " " .. o.prompt_extra end
 local okm, api = pcall(require, "apimart")
 if not okm then fail("video", "require apimart 失败: " .. tostring(api), 3) end
 local r, err = api.video_generate({
@@ -321,6 +371,28 @@ def key_alpha(rgb, key, tol=42.0):
     edge = (~bg) & (d < tol * 1.6)
     a = np.where(edge, np.clip((d - tol) / (tol * 0.6), 0, 1), a)
     return (a * 255).astype(np.uint8)
+
+def defringe(rgb, al, iters=6):
+    # 白边/灰边：semi-transparent 像素的 RGB 里混着键色（浅灰底）→ 边缘发白发亮。
+    # 用最近「实心」像素的颜色替换它们（颜色外扩），alpha 保持不变。
+    out = rgb.copy()
+    known = al >= 250
+    for _ in range(iters):
+        if known.all():
+            break
+        nb = np.zeros_like(out)
+        cnt = np.zeros(al.shape, np.float32)
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            k = np.roll(known, (dy, dx), (0, 1))
+            c = np.roll(out, (dy, dx), (0, 1))
+            nb += c * k[..., None]
+            cnt += k
+        upd = (~known) & (cnt > 0)
+        if not upd.any():
+            break
+        out[upd] = nb[upd] / cnt[upd][:, None]
+        known = known | upd
+    return out
 ]]
 local key_py = [==[
 import sys, glob, numpy as np
@@ -376,7 +448,8 @@ key = np.median(corners, axis=0)
 frames = []
 for f in fs:
     a = np.asarray(Image.open(f).convert("RGB")).astype(np.float32)
-    frames.append(np.dstack([a.astype(np.uint8), key_alpha(a, key)]))
+    al = key_alpha(a, key)
+    frames.append(np.dstack([defringe(a, al).astype(np.uint8), al]))
 gray = [np.asarray(Image.fromarray(fr[:, :, :3]).convert("L").resize((64, 64))).astype(float) for fr in frames]
 diffs = [float(np.abs(gray[i + 1] - gray[i]).mean()) for i in range(len(gray) - 1)]
 thr = max(float(np.percentile(diffs, 60)) * 0.5, 0.5) if diffs else 0.5
