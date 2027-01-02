@@ -163,3 +163,185 @@ luajit tests/asset.lua install out/mvfr --dest godot/assets/knight_walk_frontrig
 - `godot/world3d.lua`（`pick_walk_set` / `apply_sprite_tick` / `make_patrol`）
 - `tests/asset.lua`（出图 → 切片 → 门禁 → 入库一条命令）
 - 咨询来源：Google AI（Gemini，2027-01-02）；HF `tencent/Hunyuan3D-2.1` 权重清单（实测 API 返回 14.9GB）
+
+## 8 首轮实测记录（2027-01-02，shape 阶段跑通）
+
+**结果**：`out/3d/knight_front_512.png`（turn360 第 6 帧裁到 512 白底）→ Hunyuan3D-2.1 shape →
+`out/3d/knight_raw.glb`（428,652 面 / 7.7MB）→ Blender 减面 `out/3d/knight_dec.glb`（12,000 面 / 0.9MB）。
+四视图 `out/3d/dec_sheet.png`：**四肢没有粘连、头盔/盔缨/靴子都成形，正面/侧面/背面都认得出是那个骑士**
+（比预期好；盔缨偏大、还没上贴图）。
+
+**跑法（可复现）**
+
+```bash
+# 权重 + 代码（都在 /data/models）
+/data/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('tencent/Hunyuan3D-2.1', local_dir='/data/models/hunyuan3d-2.1')"   # 14GB
+curl -sL https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tar.gz/refs/heads/main -o /data/models/hy3d_code.tar.gz   # 154MB
+tar -xzf /data/models/hy3d_code.tar.gz -C /data/models && mv /data/models/Hunyuan3D-2.1-main /data/models/hunyuan3d-2.1-code
+# 依赖装到独立目录（不动 /data/venv 核心版本）
+/data/venv/bin/pip install --no-deps --target /data/models/hunyuan3d-2.1-code/pylibs \
+    transformers==4.46.0 tokenizers==0.20.3 huggingface-hub==0.30.2 diffusers==0.30.0 \
+    trimesh==4.4.7 pygltflib xatlas safetensors==0.4.4 pymeshlab==2023.12.post3
+# shape（脚本 out/3d/hy3d_shape.py，自带 torch.set_default_dtype(torch.float16)）
+cd /data/models/hunyuan3d-2.1-code/hy3dshape && PYTHONPATH=/data/models/hunyuan3d-2.1-code/pylibs \
+    /data/venv/bin/python ~/Desktop/game/out/3d/hy3d_shape.py <输入png> <输出glb>
+# Blender 减面 + 4 视图（out/3d/bl_dec.py）
+~/iso_gen/blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P out/3d/bl_dec.py -- <in.glb> <out.glb> <outdir>
+```
+
+**踩过的坑（都实测过）**
+
+1. **OOM 杀进程**（23GB 内存，6 核）：`torch.load(ckpt, map_location='cpu')` 载入 7.4GB fp16 ckpt，
+   但 `instantiate_from_config` 默认 fp32 建模型 → 14.8GB + 7.4GB = 22GB → OOM kill。
+   **解**：脚本开头 `torch.set_default_dtype(torch.float16)`（模型实例化即 fp16，峰值 ~15GB）；load 33s，50 步采样 92s，总共 ~2min。
+2. **`pymeshlab==2022.2.post3` 已从 PyPI 消失**（可用版本 2023.12+）→ 装 `2023.12.post3` 即可，postprocessors 用它没问题。
+3. **`hy3dshape` 不在 sys.path**（只在 repo 的 `hy3dshape/` 子目录）→ 脚本里 `sys.path.insert(0, repo+'/hy3dshape')`；
+   `hy3dshape` 的 `__init__` 会 import `pymeshlab`/`trimesh` → 都在 pylibs 里。
+4. **Blender `-b` 下 EEVEE 极慢**（428k 面每张 ~50s，走软件 GL，还越跑越没动静）→
+   改用 **`BLENDER_WORKBENCH`**（`scene.display.shading.light='STUDIO'`）减面后 4 视图共 10.6s。
+5. Blender 5.3 **没有** `BLENDER_EEVEE_NEXT` 这个名字（就是 `BLENDER_EEVEE`）→ 写错报 `enum not found`。
+6. `torchvision` 的 image 扩展告警（`undefined symbol: parseSchemaOrNameERKSsb`）可以忽略：rembg 走 PIL，不碰它。
+
+**下一步**：paint 阶段（`hy3dpaint`，出 PBR 贴图）→ Blender 绑骨 + 走路循环 → 接 world3d。
+
+## 9 paint 阶段跑通（2027-01-02）
+
+**结果**：`out/3d/knight_dec.glb`（12k 面）→ `out/3d/knight_tex.obj` + `knight_tex.jpg`（2048²）
++ `knight_tex_metallic.jpg` + `knight_tex_roughness.jpg`。四视图 `out/3d/tex_sheet.png`：
+颜色对上了（白甲 / 蓝盔缨 / 棕靴），但**串色明显**（蓝色溢到腿上、胸口白甲带蓝污），
+纹理是碎块 UV 岛（xatlas 展开 + 6 视图烘焙的正常样子）。耗时分两段：
+**模型加载 679s**（13s 读权重 + 666s 读 dino/初始化，显存 21GB 的 3080 一路在换页），
+**实际烘焙只 61s**。
+
+**跑法**
+
+```bash
+# 一次性准备
+curl -sL -o hy3dpaint/ckpt/RealESRGAN_x4plus.pth \
+     https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+PYTHON=/data/venv/bin/python bash hy3dpaint/DifferentiableRenderer/compile_mesh_painter.sh   # 编 .so
+/data/venv/bin/pip install --no-build-isolation --no-deps --target pylibs ./hy3dpaint/custom_rasterizer  # CUDAExtension，~90s
+/data/venv/bin/pip install --no-deps --target pylibs realesrgan==0.3.0 basicsr==1.4.2 \
+     pytorch-lightning==1.9.5 lightning-utilities==0.11.9 torchmetrics==1.4.3
+# 跑（out/3d/hy3d_paint.py）
+PYTHONPATH=/data/models/hunyuan3d-2.1-code/pylibs /data/venv/bin/python out/3d/hy3d_paint.py <mesh.glb> <png> <out.obj> 6 512
+```
+
+**坑**
+
+1. `huggingface_hub.snapshot_download(repo_id='/data/models/...')` **不认本地路径**（`HFValidationError`）→
+   脚本里把 `huggingface_hub.snapshot_download` 拦成「命中 `tencent/Hunyuan3D-2.1` 就返回本地目录」。
+2. `basicsr==1.4.2` 还在 import `torchvision.transforms.functional_tensor`（torchvision 0.17 已删）→
+   改 `pylibs/basicsr/data/degradations.py` 一行：`functional_tensor` → `functional`。
+3. paint 需要 `pytorch_lightning`（unet/model.py 顶部 import）+ `custom_rasterizer_kernel` CUDA 扩展。
+4. `save_glb=False` 走原生 OBJ 输出，**绕开 bpy 依赖**（require_bpy 只有 OBJ→GLB 才要）；
+   `use_remesh=False` 跳过 pymeshlab 重网格（12k 面已经够用）。
+5. `output_mesh_path` 给 `.obj`，贴图同目录同名 `.jpg/.mtl` 一起落盘。
+
+## 10 绑骨 + 走路循环 + 进 world3d（2027-01-02）
+
+**产物**：`out/3d/bl_rig.py`（一次跑完）→ `out/3d/knight_walk.glb`（5.7MB，14 骨 + `walk` 动作 1s/24fps）
+→ 拷成 `godot/assets/knight3d/knight_walk.glb`（+ `--import` 生成 3 个 `.import` 与拆出的 jpg/png）。
+预览 `out/3d/walk_sheet.png`（4 帧 3/4 侧视）：迈步、摆臂、重心起伏都成立，步幅收到 ±18°（先 26° 太大像跨栏）。
+
+**踩过的坑**
+
+1. **`parent_set(type='ARMATURE_AUTO')` 静默失败**：扫描网格走 bone heat 求解，
+   只打印 `Warning: Bone Heat Weighting: failed to find solution for one or more bones`，op 照样返回 `FINISHED`，
+   结果 `len(mesh.vertex_groups)==0` → 导出的 glb 里**动画在动、网格不动**（`maxdisp 1->7 = 0.0000`）。
+   **判据**：`VGROUPS` 为 0 就是没蒙上；要量「帧间顶点最大位移 > 0」。
+   **解**：`bl_rig.py` 里用**解析权重**（按网格实际 bbox 的 z 分段 smoothstep + |x|>0.125 判手臂），
+   归一化后最小总权重 1.000、零权重顶点 0 个。可复现、不依赖求解器。
+2. Blender 5.x **`Action` 没有 `.fcurves`**（slotted actions）→ 逐条设插值会 `AttributeError`；默认就是 BEZIER，别碰。
+3. **glb 必须 `--import` 才能 `gs.load`**：未导入时 `gs.load("res://...glb")` 返回 nil（`No loader found for resource`），
+   跑 `godot --headless --path godot --import` 一次即可。
+4. **骨骼动画不能靠 delta 自动播**（同 tick 画面会漂）：`ap.play(anim)` + `ap.pause()`，
+   之后每 tick `ap.seek(trav/(stride*2) % len, true)` 手工摆姿势 → `tests/world3d.lua` 的 `same_cam_identical` 回到 true。
+5. world3d 里 GLB 模型的朝向：模型默认朝 **+Z**（Blender 前向 -Y，glTF yup 导出后变 +Z）→
+   `rotation_degrees = (0, 90 - heading, 0)`（和 sprite 的 90°=+Z 约定对齐）；朝向改变后重新 seek 姿势。
+
+**world3d.lua 新增**：`if s.glb then` 分支（`gs.load(s.glb)` → `instantiate()` → 找 `AnimationPlayer` →
+`visible_h/2.0` 缩放）；patrol 挂载抽成 `attach_patrol(rec, s, px, pz, i)` 给 sprite 和模型共用；
+tick 里 `if s.model then` 只写 `position`/`rotation_degrees` + seek，不走换贴图。
+`world/stream3d_world.json` 加了第 5 只 `knight3d`（glb 版，其余 4 只仍是 sprite 帧动画）——
+`luajit tests/world3d.lua` → `ok=true`（`chunks 25=25`，同相机逐字节相同），`tests/lint.lua` → `LINT PASS`。
+截图 `out/3d/demo/a.png`：**3D 模型和 sprite 小兵同场**。
+
+**两版对比（实话）**：在这个相机距离（小兵在屏上约 30px 高）下，**sprite 帧动画版反而更好看**——
+3D 版是 12k 面 + 2048² 碎块 UV 贴图（paint 串色），而且不是公告板，从俯视角度看盔缨像一坨蓝。
+3D 版的价值只在**能转任意角度 + 一套资产多视角复用**（不用出 4 向帧集）；近景截图 `out/3d/close2/a.png` 才显出造型。
+
+## 11 压串色：多参考图是唯一有效的一刀（2027-01-02）
+
+**试过全部四档**（同一 mesh `knight_dec.glb`）：
+
+| 配置 | 结果 | 耗时 |
+|---|---|---|
+| 6 视图 / 512 / 1 张正面图 | 串色明显（蓝溢到腿） | load 33s + 61.3s |
+| 8 视图 / 512 | **md5 与 6 视图完全相同**（view selection 权重挑出同一批 6 个视角） | 33s + 63.8s |
+| 6 视图 / 768 | `RuntimeError: NVML_SUCCESS == ... nvmlInit_v2_() INTERNAL ASSERT FAILED at CUDACachingAllocator.cpp:983`（21GB 显存装不下，崩在 unet 上采样） | 崩 |
+| 10 视图 / 768 | 同上 NVML assert | 崩 |
+| **6 视图 / 512 / 4 张参考图**（turn360 的 0°/90°/180°/270°） | **串色基本消失**：白甲干净、蓝只在盔缨/关节、棕靴分明 | 37s + 61.9s |
+
+**结论**：分辨率往上堆（768）在这张 21GB 卡上装不下，视图数往上堆（10）也一样；
+**唯一便宜的收益是把多视角参考图塞进 `image_path`（list）**——`pipeline` 本来就在吃 list，
+`image_style` 每张都会喂给 multiview diffusion 当条件；价格不变（62s）。
+
+**顺带修的坑**
+
+- **上游 bug**：`textureGenPipeline.py` 的 `if not isinstance(image_prompt, List): ... else: image_prompt = image_path`
+  —— 传 list 时 `image_prompt` 从未赋值 → `UnboundLocalError: cannot access local variable 'image_prompt'`。
+  已在 `/data/models/hunyuan3d-2.1-code/hy3dpaint/textureGenPipeline.py` 改成 `image_prompt = list(image_path)`。
+- 参考图**别先转 RGB**（原 `hy3d_paint.py` 里我 `convert('RGB')` 会丢掉 alpha 让白底变黑）→
+  直接传原 RGBA，pipeline 自己 `paste(mask=alpha)` 到白底。实测 `knt360_*.png` 是 240×400 RGBA。
+
+**产物 / 落库**
+- `out/3d/knight_tex_m4.obj`（+ `_m4.jpg` 2048² / metallic / roughness），`out/3d/tex_sheet_m4.png`（四视图）
+- 重绑骨：`out/3d/knight_walk_m4.glb`（7.1MB）→ 覆盖 `godot/assets/knight3d/knight_walk.glb`
+  → `godot --headless --path godot --import`（会顺带拆出新贴图 `knight_walk_knight_tex_m4.jpg`；
+  旧的一份 `knight_tex*.jpg/png` 记得删，不然 `.import` 和资源都留着）
+- `luajit tests/world3d.lua` → `ok=true`（`sha_a1=81289a7b…` 与上版不同，因为贴图换了）
+- 截图 `out/3d/demo2/a.png`
+
+## 12 toon / cel 着色器 + 描边（§4.5 那一条，2027-01-02）
+
+`godot/world3d.lua` 里新增两段 `Shader`（`gs.new("Shader")` → `code = 字符串`，同 `main.lua` 的 FLASH_SHADER 写法）：
+
+- `TOON_SHADER`：`shader_type spatial; render_mode unshaded, cull_back;`
+  自己在 `fragment()` 里算 **banded lambert**（`ndl>0.55 → 1.0`、`>0.05 → 0.68`、否则 `0.48`）+ rim（`pow(1-dot(n,v),3)`），
+  不写 `light()` 回调 → 不依赖引擎光照状态，结果只由 `sun_dir` 常量决定。
+- `OUTLINE_SHADER`：`render_mode unshaded, cull_front;` + `VERTEX += NORMAL * width`（width=0.022 模型空间单位），
+  作为 `next_pass` 挂在 toon 材质上。
+- `sun_dir` **从相机参数算**（`cs.sun_pitch/sun_yaw`）：朝光源 = `(cos p·sin y, −sin p, cos p·cos y)`；
+  不是从 `DirectionalLight3D` 读 → 与光节点解耦、仍是常量。
+- `apply_toon(inst, sun, opts)`：递归找 `MeshInstance3D`（glb 网格挂在 `<Name>/Rig/knight` 下，`__class` 判类型），
+  对每个 surface 拿 `mesh.surface_get_material(j)`（实测 glb 导入后是 `StandardMaterial3D`，`albedo_texture` = 2048 贴图）
+  建 `ShaderMaterial` 塞 `albedo_texture` + `sun_dir`，`mi.set_surface_override_material(j, mat)`。
+- world.json 里 `"toon": false` 可关（回退默认 PBR 材质，兼容/对照用）。
+
+**实测**（`out/3d/cmp_toon.png` 左=关 右=开，同一相机）：
+toon 版**白甲更亮更干净、蓝缨饱和、轮廓一圈深色描边**；关掉那版被引擎 PBR 光压成灰蓝（太阳方向与材质法线不合）。
+近景 `out/3d/toon/close.png` 也是偏亮白（不是过曝，`amb*0.55 + sun*lit` 上限 ≈ 0.55+1.0）。
+
+**纪律**：`luajit tests/world3d.lua` → `ok=true`（`same_cam_identical=true`，`sha_a1=3c60b262…` 换色后新值），
+`luajit tests/lint.lua` → `LINT PASS`。着色器里**无 TIME、无噪声、无随机**，所以同 tick 逐字节相同。
+
+**还剩的差距**（没做）：`Sprite3D` 那 4 只仍是公告板帧动画（sprite 与模型混用是过渡态）；
+描边在 30px 小尺寸下糊成一条暗边（宽度要按屏上尺寸调，现在写死 0.022）。
+
+## 13 全 glb 化 + 描边宽度（2027-01-02）
+
+**全 5 只换成 glb**（`out/3d/world_glb_all.json`，把 sprite 的 `pattern/count/turn_*/front_*/back_*` 删掉、
+加 `glb`+`anim`+`face_deg`）→ 截图 `out/3d/allglb/a.png`：
+**5 只骑士都能走能转，但在这个俯视距离（屏上约 30px 高）下不如帧动画好读**——
+3D 版的盔缨从上方看是一坨蓝、侧身时轮廓分不清前后；sprite 版是画好的侧视帧，一眼认得出朝向。
+**结论：`world/stream3d_world.json` 保持混用（4 sprite + 1 glb）**，别急着全切。
+
+**描边宽度三档对比**（`out/3d/cmp_outline.png`：0.022 / 0.010 / 0.006，同一相机）：
+这个尺寸下三档几乎看不出差别（都只有 1~2 px），0.022 只在近景（`toon/close.png`）显出来。
+→ **默认保持 0.022**，per-sprite 可用 `"outline": 0.01` 覆盖（`apply_toon` 里读 `opts.outline`）。
+
+**这一步留下的唯一真实缺口**：3D 路线的画质天花板是 **paint 阶段的贴图**（碎块 UV 岛 + 512 分辨率上限；
+768 显存在 21GB 卡上装不下，见 §11），不是着色器也不是骨骼。
+若要让 3D 版在游戏距离上超过 sprite，要么换更大显存跑 768 贴图，要么走 `design.md` §12.15 路线⑤
+（低模 + 正交相机 + 赛璐珞 → 渲多向帧图，回到帧动画但美术可控）。

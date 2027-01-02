@@ -141,6 +141,26 @@
       "front_count": 16,
       "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
       "back_count": 16
+    },
+    {
+      "id": "knight3d",
+      "glb": "res://assets/knight3d/knight_walk.glb",
+      "pos": [
+        640,
+        0,
+        620
+      ],
+      "visible_h": 76,
+      "anim": "walk",
+      "face_deg": 90,
+      "patrol": {
+        "radius": 150,
+        "points": 5,
+        "speed": 78,
+        "turn_rate": 360,
+        "seed": 11,
+        "heading": 0
+      }
     }
   ]
 }

@@ -224,6 +224,125 @@ local function build_chunk(spec, cx, cy, lod)
 	return holder, nprops
 end
 
+
+-- patrol 挂载（sprite 与 glb 模型共用）
+local function attach_patrol(rec, s, px, pz, i)
+	if not s.patrol then return end
+	local pg = s.patrol
+	local rad = tonumber(pg.radius) or 120
+	local cnt = math.max(2, math.floor(tonumber(pg.points) or 5))
+	local pseed = tonumber(pg.seed) or (i * 7919 + 13)
+	rec.patrol = make_patrol(pseed, px, pz, rad, cnt)
+	rec.wp = math.floor(tonumber(pg.start) or 1)
+	if rec.wp < 1 or rec.wp > #rec.patrol then rec.wp = 1 end
+	rec.cx, rec.cz = px, pz
+	rec.heading = tonumber(pg.heading) or 0
+	rec.speed = tonumber(pg.speed) or 80
+	rec.turn_rate = tonumber(pg.turn_rate) or 360
+	rec.stride = tonumber(pg.stride) or (tonumber(s.visible_h) and tonumber(s.visible_h) * 0.28) or 22
+	rec.moving = false
+end
+
+
+-- ---------- toon / cel 着色器（GLB 模型用；world3d 的 Sprite3D 不走这里） ----------
+-- 纪律：只用 sun_dir（由相机参数的 sun_pitch/sun_yaw 算出的**常量**）+ 世界法线，
+-- 不读时间、不读噪声 → 同 tick 同相机逐字节相同（world3d 判据）。
+-- 光照直接做在 unshaded 里（banded lambert：3 档 + rim），不依赖 light() 回调。
+local TOON_SHADER = [[
+shader_type spatial;
+render_mode unshaded, cull_back;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap;
+uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
+uniform vec3 sun_col : source_color = vec3(1.0, 0.96, 0.89);
+uniform vec3 amb_col : source_color = vec3(0.52, 0.58, 0.72);
+uniform vec3 rim_col : source_color = vec3(0.70, 0.80, 1.0);
+uniform float rim_gain = 0.22;
+
+varying vec3 wn;
+varying vec3 wp;
+
+void vertex() {
+	// NORMAL 在这里已被骨骼蒙皮过（Godot 4 的 vertex() 在 skinning 之后调）
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	vec3 alb = texture(albedo_tex, UV).rgb;
+	vec3 n = normalize(wn);
+	float ndl = dot(n, normalize(sun_dir));
+	float lit = ndl > 0.55 ? 1.0 : (ndl > 0.05 ? 0.68 : 0.48);
+	vec3 col = alb * (amb_col * 0.55 + sun_col * lit);
+	vec3 v = normalize(CAMERA_POSITION_WORLD - wp);
+	float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
+	ALBEDO = col + rim_col * rim * rim_gain;
+}
+]]
+
+-- 描边：反面剔除 + 沿法线外扩（next_pass，画在 toon 之前）
+--   width 是**模型空间**单位（模型高 2.0）→ 缩放后自动等比
+local OUTLINE_SHADER = [[
+shader_type spatial;
+render_mode unshaded, cull_front;
+
+uniform float width = 0.022;
+uniform vec3 col : source_color = vec3(0.05, 0.07, 0.13);
+
+void vertex() {
+	VERTEX += NORMAL * width;
+}
+
+void fragment() {
+	ALBEDO = col;
+}
+]]
+
+-- 太阳方向（朝光源）：sun.rotation_degrees = (pitch, yaw, 0)（Godot 欧拉序 YXZ）
+--   朝光源 = basis * (0,0,1) = (cos(p)*sin(y), -sin(p), cos(p)*cos(y))
+local function sun_dir_of(cs)
+	local p = math.rad(tonumber(cs.sun_pitch) or -52)
+	local y = math.rad(tonumber(cs.sun_yaw) or -38)
+	return { math.cos(p) * math.sin(y), -math.sin(p), math.cos(p) * math.cos(y) }
+end
+
+-- 递归找 MeshInstance3D（glb 的网格挂在 Rig 下面）
+local function collect_meshes(n, out)
+	if n.__class == "MeshInstance3D" then out[#out + 1] = n end
+	local cc = n.get_child_count and n.get_child_count() or 0
+	for i = 0, cc - 1 do collect_meshes(n.get_child(i), out) end
+end
+
+-- 给一个 glb 实例套 toon 材质（每个 surface 各自留贴图）
+local function apply_toon(inst, sun, opts)
+	local meshes = {}
+	collect_meshes(inst, meshes)
+	local toon_sh = gs.new("Shader")
+	toon_sh.code = TOON_SHADER
+	local out_sh = gs.new("Shader")
+	out_sh.code = OUTLINE_SHADER
+	local out_mat = gs.new("ShaderMaterial")
+	out_mat.shader = out_sh
+	out_mat.set_shader_parameter("width", tonumber(opts.outline) or 0.022)
+	for i = 1, #meshes do
+		local mi = meshes[i]
+		local m = mi.mesh
+		local ns = m and m.get_surface_count and m.get_surface_count() or 0
+		for j = 0, ns - 1 do
+			local src = m.surface_get_material(j)
+			local mat = gs.new("ShaderMaterial")
+			mat.shader = toon_sh
+			if src and src.albedo_texture then
+				mat.set_shader_parameter("albedo_tex", src.albedo_texture)
+			end
+			mat.set_shader_parameter("sun_dir", gs.Vector3(sun[1], sun[2], sun[3]))
+			mat.next_pass = out_mat
+			mi.set_surface_override_material(j, mat)
+		end
+	end
+	return #meshes
+end
+
 local function build_world(root)
 	local rs = gs.singleton("RenderingServer")
 	built.counts = { chunks = 0, props = 0, sprites = 0, terrain = 0 }
@@ -268,6 +387,7 @@ local function build_world(root)
 	sun.light_energy = tonumber(cs.sun_energy) or 1.25
 	sun.shadow_enabled = true
 	w3.add_child(sun)
+	built.sun_dir = sun_dir_of(cs)
 
 	-- 4) 环境（环境光让背光面不发黑）
 	local env = gs.new("Environment")
@@ -345,21 +465,59 @@ local function build_world(root)
 					phase = tonumber(s.phase),
 				}
 				local rec = built.live_sprites[#built.live_sprites]
-				if s.patrol then
-					local pg = s.patrol
-					local rad = tonumber(pg.radius) or 120
-					local cnt = math.max(2, math.floor(tonumber(pg.points) or 5))
-					local pseed = tonumber(pg.seed) or (i * 7919 + 13)
-					rec.patrol = make_patrol(pseed, px, pz, rad, cnt)
-					rec.wp = math.floor(tonumber(pg.start) or 1)
-					if rec.wp < 1 or rec.wp > #rec.patrol then rec.wp = 1 end
-					rec.cx, rec.cz = px, pz
-					rec.heading = tonumber(pg.heading) or 0
-					rec.speed = tonumber(pg.speed) or 80
-					rec.turn_rate = tonumber(pg.turn_rate) or 360
-					rec.stride = tonumber(pg.stride) or (tonumber(s.visible_h) and tonumber(s.visible_h) * 0.28) or 22
-					rec.moving = false
+				attach_patrol(rec, s, px, pz, i)
+			end
+		elseif s.glb then
+			-- 5b) 真 3D 模型（GLB，带骨骼动画）：resources 里已导入的 PackedScene
+			local ps = gs.load(s.glb)
+			local inst = nil
+			if ps then
+				local ok, o = pcall(function() return ps.instantiate() end)
+				if ok then inst = o end
+			end
+			if inst then
+				inst.name = tostring(s.id or ("mdl" .. i))
+				local pos = s.pos or { 0, 0, 0 }
+				local px = tonumber(pos[1]) or 0
+				local py = tonumber(pos[2]) or 0
+				local pz = tonumber(pos[3]) or 0
+				inst.position = gs.Vector3(px, py, pz)
+				local vh = tonumber(s.visible_h)
+				if vh then
+					-- 模型自身高 2.0（z -1..0.99）→ scale = visible_h / 2.0
+					local sc = vh / 2.0
+					inst.scale = gs.Vector3(sc, sc, sc)
 				end
+				-- 骨骼动画必须**确定性**：不靠 delta 自动播（那样同 tick 画面会漂）；
+				-- 用 play()+pause() 定住，之后每 tick 用 seek(tick/60, true) 手工摆姿势
+				local ap = inst.find_child("AnimationPlayer", true, false)
+				local anim_len = 0
+				local anim = tostring(s.anim or "walk")
+				if ap and ap.has_animation(anim) then
+					ap.play(anim)
+					ap.pause()
+					local an = ap.get_animation(anim)
+					if an then anim_len = tonumber(an.length) or 0 end
+				else
+					ap = nil
+				end
+				if ap and anim_len <= 0 then anim_len = 1.0 end
+				w3.add_child(inst)
+				if s.toon ~= false then
+					apply_toon(inst, built.sun_dir or { 0, 1, 0 }, s)
+				end
+				nsprites = nsprites + 1
+				local hd = tonumber(s.face_deg) or 90
+				inst.rotation_degrees = gs.Vector3(0, 90 - hd, 0)
+				local rec = {
+					node = inst, model = true, ap = ap, anim = anim, anim_len = anim_len,
+					frames = {}, n = 1,
+					fps = tonumber(s.fps) or 12, frame0 = 0, cur = 0,
+					x = px, y = py, z = pz, speed = 0, range = 1, dx = 1, dz = 0,
+					vis_h = vh, flip = false, face_deg = hd,
+				}
+				built.live_sprites[#built.live_sprites + 1] = rec
+				attach_patrol(rec, s, px, pz, i)
 			end
 		end
 	end
@@ -467,8 +625,18 @@ function apply_sprite_tick(tick)
 				end
 			end
 			s.node.position = gs.Vector3(s.cx, s.y, s.cz)
-			if tex and tex ~= s.node.texture then set_sprite_tex(s, tex) end
-			if flip ~= nil and flip ~= s.flip then s.node.flip_h = flip; s.flip = flip end
+			if s.model then
+				-- 3D 模型：朝向用 rotation_y（模型默认朝 +Z，heading 90=+Z → 旋转 90-heading）
+				s.node.rotation_degrees = gs.Vector3(0, 90 - s.heading, 0)
+				if s.ap then
+					-- 走路相位由**位移**推进（同 sprite 的 stride 语义）：trav/stride 步 → 一个 1s 循环
+					local t = (s.moving and (s.trav or 0) / (s.stride * 2) or 0) % s.anim_len
+					s.ap.seek(t, true)
+				end
+			else
+				if tex and tex ~= s.node.texture then set_sprite_tex(s, tex) end
+				if flip ~= nil and flip ~= s.flip then s.node.flip_h = flip; s.flip = flip end
+			end
 		else
 			-- ---- 老的线性往返模式（兼容 world.json 没写 patrol 的 demo）----
 			local t = tick * dt

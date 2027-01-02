@@ -2302,3 +2302,43 @@ Lua 的函数值在词法位置才绑定，写在后面就是 `attempt to call g
 8 方向 2D sprite 为保底，只差右前/右后 2 套）。含本机环境实测
 （GPU 必须用 `/data/venv/bin/python`，系统 python3 是 CPU-only）、
 候选模型对比表、逐步命令与「生成后看一眼网格，不行立刻切 B」的判断点。
+
+#### 12.31.6 3D 角色管线跑通：shape → paint → 绑骨 → toon 进 world3d（2027-01-02）
+
+`3d_route.md` 的路线 A 全链走通，细节与命令见 `3d_route.md` §8–§13（那里是操作手册，这里只存结论与坑）。
+
+**产物链**（都在 `out/3d/`，只有最后一步入库）：
+立绘 → `knight_raw.glb`(428k 面) → Blender 减面 12k 面 `knight_dec.glb` →
+paint `knight_tex_m4.obj`(2048² PBR) → 绑骨 14 骨 + `walk` 1s/24fps `knight_walk_m4.glb` →
+`godot/assets/knight3d/knight_walk.glb` → `world3d.lua` 的 `s.glb` 分支。
+
+**三条值得记的判据/坑**
+
+1. **`parent_set(type='ARMATURE_AUTO')` 对扫描网格会静默失败**：只打一行 bone heat warning，
+   op 仍返回 `FINISHED`，但 `vertex_groups` 为 0 → 导出的 glb 里**动画在动、网格不动**。
+   判据是「帧间顶点最大位移 > 0」；解 = 解析权重（按 bbox 的 z 分段 smoothstep + `|x|` 判手臂）。
+2. **paint 串色靠「多参考图」压，不是靠堆分辨率/视图数**（四档实测，`3d_route.md` §11）：
+   8 视图与 6 视图产出 md5 完全相同（view selection 挑同一批视角）；768 分辨率与 10 视图在 21GB 卡上
+   崩 `NVML_SUCCESS == ... nvmlInit_v2_() INTERNAL ASSERT FAILED at CUDACachingAllocator.cpp`；
+   **512 + 4 张参考图（turn360 的 0/90/180/270）串色基本消失，且耗时不变**。
+3. **骨骼动画必须确定性地摆**：靠 delta 自动播会让 `tests/world3d.lua` 的 `same_cam_identical` 变红；
+   → `ap.play(anim)` + `ap.pause()`，之后每 tick `ap.seek(位移推进 % len, true)`。
+   同理 glb 必须 `godot --headless --path godot --import` 一次才 `gs.load` 得到，
+   且模型默认朝 +Z（`rotation_y = 90 - heading`）。
+
+**toon/cel 落地**（`godot/world3d.lua`）：`TOON_SHADER`（spatial / `unshaded, cull_back` /
+fragment 自己算 banded lambert 三档 + rim，不写 `light()` 回调）+ `OUTLINE_SHADER`（`cull_front` +
+`VERTEX += NORMAL*width`，作 `next_pass`）；`sun_dir` 由相机参数 `sun_pitch/sun_yaw` 算常量
+（与 `DirectionalLight3D` 解耦）；`apply_toon()` 逐 surface 取 glb 的 `albedo_texture` 覆写。
+world.json 里 `"toon": false` / `"outline": 0.01` 可覆盖。
+着色器内**无 TIME / 无噪声 / 无随机** → `same_cam_identical` 仍 true。
+
+**决定：不全切 glb**（`3d_route.md` §13）——5 只全换 glb 后（`out/3d/world_glb_all.json`），
+在这个俯视相机（小兵屏上 ~30px 高）下 3D 版**不如帧动画好读**（盔缨从上看是一坨蓝、侧身分不清前后）。
+`world/stream3d_world.json` 保持混用：**4 只 sprite 帧动画 + 1 只 glb 模型**。
+3D 路线的画质天花板是 paint 贴图（碎块 UV 岛 + 512 上限），不是着色器/骨骼；要超过 sprite 得走
+`design.md` §12.15 路线⑤（低模 + 正交相机 + 赛璐珞 → 渲多向帧图）。
+
+**门禁**：`luajit tests/world3d.lua` → `ok=true`（`same_cam_identical=true`，sha 随贴图/着色器换过两版）；
+`luajit tests/lint.lua` → `LINT PASS`；`luajit tests/all.lua` → **10 阶段全 ok**
+（lint / lint_selftest / portable / snapshot / selftest / offscreen / world / worldstream / world3d / gate）。
