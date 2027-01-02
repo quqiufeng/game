@@ -33,8 +33,8 @@ function _initialize()
 	local bg_thresh = tonumber(a[9]) or 238
 
 	local nat = require("ffi_native")
-	if nat == nil then
-		die("ffi_native 不可用（先 ./native/build.sh 编 native/libgame_native.so）", 2)
+	if not nat.available then
+		die("ffi_native 不可用: " .. tostring(nat.err) .. "（先 ./native/build.sh 编 native/libgame_native.so）", 2)
 		return
 	end
 

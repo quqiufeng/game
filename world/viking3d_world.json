@@ -1,0 +1,60 @@
+{
+  "schema": "world3d/v1",
+  "name": "viking3d_demo",
+  "clear_color": [
+    0.06,
+    0.075,
+    0.11,
+    1.0
+  ],
+  "camera": {
+    "target": [
+      640,
+      34,
+      640
+    ],
+    "distance": 300,
+    "pitch_deg": 42,
+    "fov": 42,
+    "far": 5000,
+    "sun_pitch": -52,
+    "sun_yaw": -38,
+    "sun_energy": 1.25,
+    "ambient": 0.55,
+    "follow": "viking3d"
+  },
+  "chunks": {
+    "seed": 20270102,
+    "size": 256,
+    "view_radius": 2,
+    "near": 1,
+    "mid": 2
+  },
+  "sprites": [
+    {
+      "id": "viking3d",
+      "glb": "res://assets/viking3d/viking_walk.glb",
+      "pos": [
+        640,
+        34,
+        640
+      ],
+      "visible_h": 76,
+      "anim": "walk",
+      "face_deg": 90,
+      "patrol": {
+        "area": [
+          250,
+          250,
+          1050,
+          1050
+        ],
+        "points": 8,
+        "speed": 72,
+        "turn_rate": 320,
+        "seed": 51,
+        "heading": 0
+      }
+    }
+  ]
+}

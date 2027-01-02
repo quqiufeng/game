@@ -345,3 +345,40 @@ toon 版**白甲更亮更干净、蓝缨饱和、轮廓一圈深色描边**；�
 768 显存在 21GB 卡上装不下，见 §11），不是着色器也不是骨骼。
 若要让 3D 版在游戏距离上超过 sprite，要么换更大显存跑 768 贴图，要么走 `design.md` §12.15 路线⑤
 （低模 + 正交相机 + 赛璐珞 → 渲多向帧图，回到帧动画但美术可控）。
+
+## 14 第二个角色：维京战士（2027-01-02，全链复跑）
+
+**需求**：再来一个小兵（维京战士），走路 + 旋转都要有，能在游戏世界里到处走。
+
+**一条链走完（约 12 分钟，含 2 次出图 API）**
+
+| 步 | 命令/产物 | 说明 |
+|---|---|---|
+| 参考立绘 | `viking_walk_big_512.gif` 抽帧 → `out/3d/vk/ref0.png`（仓库根 16 个 gif 里就有现成维京） | 库里的参照语料（纯白底 512） |
+| 正面图 | `luajit tools/apimart.lua image --prompt "<正面站立，白底>" --ref out/3d/vk/ref0.png --out $PWD/out/3d/vk/nano` → `vkfront_view.png` | 0.12 credits；**必须是正面站直**（3D 建模要正视图，走路帧不行） |
+| 360° 转身 | `luajit tools/turn360.lua out/3d/vk/vkfront_view.png --name viking --out out/3d/vk/t360` | 0.70 credits；顺便得 24 帧转身图（也是 paint 的 4 张参考图来源） |
+| shape | `hy3d_shape.py vkfront_view.png viking_raw.glb`（546k 面 / 9.8MB，92s） | 同骑士 |
+| 减面 | `bl_dec.py` → `viking_dec.glb` 12k 面 | 四视图 `out/3d/vk/dec_sheet.png`：**维京脸/胡子/角盔/毛边靴都成形** |
+| paint | `hy3d_paint.py viking_dec.glb "p000,p009,p015,p018" viking_tex.obj 6 512` | 4 张 turn360 帧当参考；四视图 `out/3d/vk/tex_sheet.png`：金发黄胡子、棕皮甲、白毛边、银角盔——**几乎不串色** |
+| 绑骨 | `bl_rig2.py`（见下）→ `viking_walk.glb` | 14 骨 + walk 1s；四帧 `out/3d/vk/walk_sheet.png` 步态成立 |
+| 入库 | `cp → godot/assets/viking3d/viking_walk.glb` + `godot --headless --path godot --import` | 拆出 `viking_walk_viking_tex.jpg` + 粗糙度图 |
+| 进世界 | `world/stream3d_world.json` 加 `viking3d`（`patrol.area` 全图游走） | 截图 `out/3d/vk/world/vk4.png`、`seq3.png`、`far4.png` |
+
+**踩到的两个新坑（都是「换个角色就会撞」的）**
+
+1. **`bl_rig.py` 的权重阈值是骑士的体型**（`|x|∈[0.125,0.185]` 判手臂，腿骨 x=0.115）。
+   维京的 |x| 到 **0.53**（壮、手臂贴着身）→ 直接沿用会把手臂算成躯干。
+   **解**：`out/3d/bl_rig2.py` 把 8 个体型常量变成 argv（`AX AR ARML ARMH ZARML ZARMH ZSHL ZSHH`）；
+   维京传 `0.21 0.30 0.27 0.38 -0.42 -0.30 0.52 0.62`（用 `bkinspect3.py` 量每段 z 的 x 区间定的：
+   z -1..-0.8 腿 x±0.28、躯干 |x|≤0.33、手臂 |x| 0.27..0.54）。
+   判据仍是 `WEIGHT_TOTAL min 1.000 max 1.000 zero_verts 0`。**换角色先跑 `bkinspect3.py` 量一遍再填参数**。
+2. **`patrol.radius` 是绕出生点的环**（`make_patrol` 用半径 `radius*(0.45..1)` 撒点）→ 只能在小圈里转，
+   不叫「到处走」。**新增 `patrol.area=[x0,z0,x1,z1]`（世界坐标矩形）**：路点在整个矩形里均匀撒（`make_patrol` 第 6 参 `area`），
+   `attach_patrol` 见 `area` 就传它。维京用 `area:[150,150,1130,1130]`（覆盖 5×5 chunk 的整张图）+ `points:8`；
+   截图 `out/3d/vk/world/far4.png`（4 个时刻，维京横穿地图）、`seq3.png`（近景 4 帧位移）。
+   **旋转**是 3D 模型白送的：`rotation_y = 90 - heading`，任意角度都行（不用 8 方向 sprite 那套）。
+
+**判据**：`luajit tests/world3d.lua` → `ok=true`（`same_cam_identical=true`，sha `de680ca7…`）；
+`luajit tests/lint.lua` → `LINT PASS`；`luajit tests/all.lua` → 10 阶段全 ok。
+**角色对照**：骑士 = 4 只 sprite + 1 只 glb（混用），维京 = 1 只 glb（全图游走）——
+`world/stream3d_world.json` 现在 6 只：4 sprite + `knight3d` + `viking3d`。

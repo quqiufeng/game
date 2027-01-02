@@ -95,12 +95,12 @@ end
 
 -- ---------- 2) C 内核 ----------
 local nat = require("ffi_native")
-if type(nat) ~= "table" then fail("native", "load 不了 native/libgame_native.so（./native/build.sh）", 3) end
+if not nat.available then fail("native", "load 不了 native/libgame_native.so: " .. tostring(nat.err) .. "（./native/build.sh）", 3) end
 local r, rc = nat.vid2sprite(frames_dir, o.out, o.name, o.frames, cw, ch, o.cols, o.rows,
   o.min_diff, o.seg_thresh, o.pad)
 if not r then
   local why = ({ [1] = "读不了帧 PNG", [2] = "全部帧都是空的（绿幕抠没了？）",
-    [3] = "动作段帧数 < 需要帧数", [4] = "写文件失败" })[rc] or ("rc=" .. tostring(rc))
+    [3] = "动作段帧数 < 需要帧数", [4] = "写文件失败", [5] = "C 内核不可用" })[rc] or ("rc=" .. tostring(rc))
   fail("native", why, 3)
 end
 

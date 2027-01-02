@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")"
 
 OUT=libgame_native.so
-SRC="pixdiff.c slice.c vidsprite.c"
+SRC="pixdiff.c slice.c vidsprite.c normfront.c"
 
 if [ "$1" = "clean" ]; then
 	rm -f "$OUT"

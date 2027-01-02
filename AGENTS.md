@@ -95,8 +95,11 @@
 
 约束：
 
-1. **可回退**：拿不到 `.so` / 没有 ffi 时必须能回退纯 Lua（`pcall(require,"ffi_native")` → nil），
-   别让 headless / 别架构直接崩。
+1. **可回退**：拿不到 `.so` / 没有 ffi / 符号缺 / ABI 不符时必须能回退纯 Lua —— 判据是
+   **`nat.available`**（false = 所有包装函数是返回 nil 的桩），原因在 `nat.err` + 一行 stderr。
+   **别写成 `if nat then`**：LuaJIT 的 `require` 在 loader 返回 nil 时把 `package.loaded` 置成
+   `true`，于是 `nat` 是个 boolean、一调就 `attempt to index a boolean`（这是踩过的坑，
+   所以 `ffi_native` 现在**永远返回表**，不返回 nil）。
 2. **两条路结果必须逐字节相同**：C 的累加顺序照抄 Lua 版（行优先、double、不减顺序）；
    验证手法是「改前存一份输出、改后 diff」。已验：pixdiff 两对图 `PIXDIFF` 输出 diff 全等。
 3. **C 里禁 `-ffast-math`、`rand()`、时间、全局可变状态**——`sim_hash`/golden 必须只随输入变。
@@ -276,10 +279,30 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 ## 9 素材创作流程（4x4 表 → 切片 → 门禁 → 入库 → 接进投影层）
 
-**两条线，别混**：
-- **帧动画（主线，已在跑）**：Nano 出 4×4 帧表 → 切片 → 门禁 → 入库 → 投影层播 16 帧。
-- **骨骼 cutout（探针已通，未接进游戏）**：Nano 出**拆件图**（同一角色摊开的六块零件）→ 连通域切块 →
+**三条线，别混**（谁的活写在第几节，动手前先对一下表）：
+- **① 帧动画（主线，已在跑）**：Nano 出 4×4 帧表 → 切片 → 门禁 → 入库 → 投影层播 16 帧（本节）。
+  **动作类 gif（走路 / 跳越 / 挥动 / 特效）走「图生视频」这一条**：正面图 → `tools/turn360.lua --motion walk|run|attack|idle|fx_*`
+  → apimart 图生视频 → 抽 16 帧 + 素材门禁（见本节「动作素材…只有一条路」）。
+- **② 3D 角色（已跑通 2027-01-02）**：Hunyuan3D shape → **Blender 减面/绑骨/蒙皮/动画/导出** →
+  Hunyuan3D paint → `knight_walk.glb` → `world3d.lua` + toon/描边着色器。**分工表见 §9.2**。
+- **③ 骨骼 cutout（探针已通，未接进游戏）**：Nano 出**拆件图**（同一角色摊开的六块零件）→ 连通域切块 →
   `Bone2D` 套娃 + 子 `Polygon2D` → 动作=纯数据 rotation。见 §9.1。
+
+**一句话分工**（全局视角）：**Hunyuan3D = 造型+材质**（只出静态网格/贴图，没有骨骼）；
+**Blender = 减面/骨骼/蒙皮/动作/导出/出预览**（批处理 `-b -P 脚本.py`，不 fork 源码）；
+**Godot = 载入 + 着色 + 按 tick 摆姿势**（`world3d.lua`，不生成新像素）；
+**Nano/apimart = 2D 帧表**（4×4 表 / 拆件图 / 360° 转身帧，也是 3D 的参考图来源）。
+
+**分工表（2D 帧动画这条线的角色）**：
+
+| 部分 | 谁的活 | 作用 |
+|---|---|---|
+| 出图 | **apimart/Nano**（`tools/apimart.lua`，FFI+libcurl） | 文字+参考图 → 4×4 帧表 png（1024²，34–58s，0.12 credits/张） |
+| 切片 | **`tests/slice.lua` + `native/slice.c`**（ABI=3，libpng） | 白底抠透明 + 包围盒 + 统一缩放 + alpha 双线性 → 16 张 cell（96×160）；C 是因为 16M 像素在 Lua 要几秒 |
+| 门禁 | **`godot/tests/asset_check.lua`** | 6 条几何/统计判据（帧数/尺寸/不透明≥1%/中位≥10%/帧差≥0.5/脚底对齐）；**不校验语义** |
+| 看语义 | **agent 的 `read` 看图** | 「同角色/帧序/动作对不对」只有眼睛能判，省不得 |
+| 入库 | **`tests/asset.lua install --dest`** | 只把帧 + `manifest.json` + `meta.json` 装进 `godot/assets/<角色><动作>16` |
+| 播 | **`godot/main.lua`**（2D 投影层） | 按 tick 取帧（`floor(tick/n*16)%16`），`AnimatedSprite2D.play()+pause()` 不靠 delta |
 
 **顺序固定**，每步一条命令、一行 JSON；细节与实测数字见 `design.md` §12.5–12.15。
 
@@ -329,9 +352,109 @@ agent 无人值守就能跑完整条链并自己归因；**不许**依赖「人�
 
 **lite 工具**：`iso_game{action="asset"|"slice"|"assetcheck"}` 是同一件事的 lite 入口（一行 JSON 返回）。
 
+**动作素材（走路 / 跳越 / 挥动 / 特效）gif 只有一条路：图生视频（2027-01-02 用户定，别绕本地 SD）**：
+
+```bash
+# ① 角色正面图（nano 出；--ref 锁形象，同一张角色参考图）
+luajit tools/apimart.lua image --prompt "<chibi 角色, …正面站立, 白底, 平涂粗描边>" \
+    --ref <角色参考图.jpg> --size 1:1 --res 1K --out $PWD/out/<name>/nano --prefix <name>
+# ② 正面图 → 图生视频（apimart seedance-1-0-pro-fast 480p，≈0.35 credits）→ 抽 16 帧 + 素材门禁
+luajit tools/turn360.lua out/<name>/nano/<图.jpg> --name <name> --motion walk \
+    --duration 4 --vres 480p --frames 16 --cell 280x420 --gif-width 900 --out out/<name>_walk
+```
+
+- `--motion` 模板：`walk` / `run` / `attack` / `idle`（角色）；`fx_explosion` / `fx_fireworks`（特效）。
+- 动作幅度要更大 → `--prompt-extra "<一句话>"`（例 `"Exaggerated BIG strides: …"`），别改 motion 逻辑。
+- **判据** = turn360 末尾 JSON 的 `sprites.gate`：`SLICE CHECK PASS frames=16 cell=280x420 opaque_med=… motion=…`；
+  `motion` / `min_adj_diff` 变大即步幅更大（实测默认 8.01/4.3 → 大步伐 9.57/7.4）。产出 `out/<name>_walk/asset_<name>/`。
+- 展示用 gif 从 `asset_<name>/<name>_*.png` 切：**先算 16 帧 alpha 的 union bbox（+6% pad）裁切，再 LANCZOS 放大 3×**
+  贴浅灰底 `(222,222,228)`、`duration=125 loop=0 disposal=2` → 角色占 60% 宽 / 86% 高。
+  **别用固定画布**（560×840 那版人只占 35% 宽，用户原话「谁看得见」）。
+- 要看云端视频本体（证明视频本身没问题）：`ffmpeg -v error -y -i <mp4> -vf "fps=12,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200[p];[b][p]paletteuse" out.gif`
+  → `wechat sendfile`（640²×97 帧 4s → 720²×49 帧，≈4.9MB）。
+- **别绕本地 SD（`~/iso_flutter/dw_anim.sh`，AnimateDiff + OpenPose + walkRL LORA）**：它锁不住角色形象
+  （prompt 写女维京出红发红衣女孩），还得再搭一遍「4×4 接触表 → nano 4K 重绘」；实测云端图生视频
+  出的动作/步幅本身就够好（**用户 2027-01-02 认可「对啊 这就是好的啊」**），绕那条 = 白花 79s + 0.18 credits。
+
 **假转身只有一条路：AI 视频转视角（用户认可的最终版）：路线③ AI 视频转视角** —— nano 出绿幕参考图 → `--image` 图生视频(seedance-2.0-fast)
 → `tools/vid2sprite.lua` 抽帧抠幕 → `install`；**360° 大尺寸版**见 design.md §12.15.18
 （8s 视频、`fps=12` 抽 97 帧、按帧差剖面取转动段等距挑 24 帧、cell 240x400，`knight_turn360/knt360_%d.png`）。
+
+#### 9.0 五向素材（向左 / 向右 / 向上 / 向下 / 360°）——**定稿流程（2027-01-02 用户认可「这个可以了」）**
+
+一个角色要能在世界里朝任意方向走，一共 **4 套帧集**（左右共用一个，另一向 flip_h 镜像）：
+
+| 需求 | `--motion` | 模型/档位 | 产物目录（入库） | 现状 |
+|---|---|---|---|---|
+| **向右走**（侧面，朝 +X） | `walk` | `seedance-1-0-pro-fast` **480p 默认档就够** | `godot/assets/<名>_walk16` | ✅ `vkgirl_walk16`（`vkgirl2_%d.png` 16 帧 280×420） |
+| **向左走** | 同上，**引擎 `flip_h` 镜像**（不另出图） | — | — | ✅ 同一套 |
+| **向上走**（走离镜头，屏幕上方） | `walk_back` | 默认档够 | `godot/assets/<名>_walk_back16` | ✅ `vkgirl_walk_back16`（`vkgbk_%d.png`） |
+| **向下走**（朝镜头走来，屏幕下方） | `walk_front` | **必须 `--model seedance-2.0-fast --vres 720p`** + `--prompt-extra` | `godot/assets/<名>_walk_front16` | ✅ `vkgirl_walk_front16`（`vkgfr3_%d.png`） |
+| **360° 原地转身** | `turn360` | `seedance-2.0-fast`（默认 8s） | `godot/assets/<名>_turn360`（**24 帧 240×400**） | ✅ `vkgirl_turn360`（`vkgt360_%d.png`） |
+
+```bash
+IMG=out/<name>/nano/<正面图>.jpg      # ① 先 nano 出正面立绘（--ref 锁形象，见上）
+
+# ② 侧面走（左右共用；flip_h 得向左）
+luajit tools/turn360.lua $IMG --name <p> --motion walk --duration 4 --vres 480p \
+    --frames 16 --cell 280x420 --gif-width 900 --out out/<name>_walk
+
+# ③ 背向走（向上）
+luajit tools/turn360.lua $IMG --name <p>b --motion walk_back --duration 4 --vres 480p \
+    --frames 16 --cell 280x420 --gif-width 900 --out out/<name>_walk_back
+
+# ④ 正面走（向下）——**唯一必须上 2.0-fast 720p 的一向**，prompt 要明写「两臂前后交换」
+luajit tools/turn360.lua $IMG --name <p>f --motion walk_front --model seedance-2.0-fast --vres 720p --duration 4 \
+    --prompt-extra "Strong readable walk cycle: the LEFT and RIGHT arm clearly swap front and back each step - one arm swings forward across the hip while the other swings back behind the body, elbows slightly bent, hands well away from the torso, and the two arms are in opposite phases in every frame; the legs alternate with big clear strides, one knee lifting while the other leg is planted. Arms and legs move in opposite pairs (left arm with right leg). Keep the same character, same costume, same proportions, same white background, centered, full body visible with head and boots inside the frame." \
+    --frames 16 --cell 280x420 --gif-width 900 --out out/<name>_walk_front
+
+# ⑤ 360° 转身（8s → fps=12 抽 97 帧 → 帧差剖面取转动段等距挑 24 帧，cell 240x400）
+luajit tools/turn360.lua $IMG --name <p>t --motion turn360 --duration 8 --frames 24 --cell 240x400 \
+    --gif-width 700 --out out/<name>_turn360
+```
+
+**为什么正面走要换模型（实测，别再走回头路）**：默认 `seedance-1-0-pro-fast` 480p 出「朝镜头走」时
+**只有身体在抖、手臂轮廓不动**（量过：上半身相邻帧差 32.8 但轮廓不变；骑士 `knight_walk_front16` 同样）。
+换 `seedance-2.0-fast` 720p + 上面那段 `--prompt-extra`（≈3.4 credits）才得到「前一臂弯到胸前、后一臂向后甩」。
+判据：`sprites.min_adj_diff` 3.91、`SLICE CHECK PASS frames=16 cell=280x420 motion=9.22`。
+
+**归一化（必须）**：图生视频给的 16 帧人物大小/站位每帧漂（h 294→305），**入库前统一尺度**：
+
+```bash
+luajit tests/asset.lua install out/<name>_walk_front/asset_<pf> --dest godot/assets/<名>_walk_front16   # 先装
+luajit tools/norm_front.lua godot/assets/<名>_walk_front16 <prefix>   # 再归一化（C 内核 native/normfront.c）
+# → {"k":0.9419,"n":16,"h_min":294,"h_max":305,"foot_min":371,"foot_max":371}
+luajit tests/asset.lua check godot/assets/<名>_walk_front16   # SLICE CHECK PASS frames=16 cell=280x420 motion=8.36
+```
+
+- **归一化走 C + FFI（不写 Python）**：`native/normfront.c` 的 `game_norm_scan`（读 PNG 求 alpha 包围盒）
+  与 `game_norm_frame`（裁包围盒 → Lanczos-3 缩放 → 水平居中、脚底贴 371 行 → 写 PNG），
+  经 `godot/ffi_native.lua` 的 `norm_scan` / `norm_frame` 调；`./native/build.sh` 增量重编（链接 `-lpng -lz -lm`）。
+  16 帧全流程 0.2s。`tools/norm_front.lua <dir> <prefix> [--cw 280 --ch 420 --target-h 300 --foot 371]`
+  一个人写 manifest，退出码 0/2/3。**项目里不再有 Python 脚本**（`git ls-files '*.py'` 为空）。
+
+**世界接线（`godot/world3d.lua` 认这 4 个字段，缺哪个就回退上一级）**：
+
+```json
+{ "id":"vkgirl", "asset":"vkgirl_walk16", "pattern":"res://assets/vkgirl_walk16/vkgirl2_%d.png", "count":16,
+  "front_pattern":"res://assets/vkgirl_walk_front16/vkgfr3_%d.png", "front_count":16,
+  "back_pattern":"res://assets/vkgirl_walk_back16/vkgbk_%d.png", "back_count":16,
+  "turn_pattern":"res://assets/vkgirl_turn360/vkgt360_%d.png", "turn_count":24 }
+```
+
+- 判据：`luajit tests/world3d.lua` → `ok=true` + `same_cam_identical=true`（同相机逐字节相同）。
+- **成本**：三向走各 4s（480p ≈0.35 credits / 720p ≈3.4 credits）+ 转身 8s ≈0.7 credits，一个角色全套 ≈5 credits。
+- **图床坑**（turn360 第 2 步要公网 URL，apimart `--image` 只吃 http/https，base64 会 400）：
+  **优先 raw.githubusercontent** —— 图放 `world/refs/sq_<sha8>.png`（内容寻址，sha8 = sq.png 的 sha256 前 8 位），
+  直链 `https://raw.githubusercontent.com/quqiufeng/game/main/world/refs/sq_<sha8>.png`（实测 200 +
+  `content-type: image/png`，永不过期、零上传；代价 = 图得 commit+push）。仓库是 public，**不用开 GitHub Pages**
+  （Pages 现在也没开，且部署 30~60s 延迟，对「出图前取一次图」没收益）。
+  兜底才是 **`envs.sh`**（`curl -s -F file=@sq.png https://envs.sh` → 一行直链，但响应带 `x-expires` → 会过期）。
+  已挂的别再指望：catbox / litterbox（2027-01-02 空回包）、`0x0.st`（关停上传）、`tmpfiles`（`/dl/` 302 回 HTML →
+  apimart 报 `Unsupported media format`）。
+- **被用户否掉的两条（别重走）**：① **Hunyuan3D 3D 角色**（`godot/assets/vkgirl3d/`，用户「比刚才丑多了」：
+  paint 的 512 贴图糊 + 俯视小尺寸下不好读）；② **2D cutout 骨架**（`out/vkgirl_rig/compose.py` 六块拆件程序转骨头，
+  用户「丑啊」：正面透视一压就是纸片人，摆臂像开合跳）。**正面走只有图生视频这一条路**。
 
 **特效素材（爆炸/烟花，2027-01-01 落地）**：同一条件链多两个 motion 模板 ——
 `luajit tools/turn360.lua --motion fx_explosion|fx_fireworks --name fxult --out out/fx_ult --duration 4 --frames 16 --cell 128x128`
@@ -378,3 +501,42 @@ RIG_PARTS=out/rig_probe/parts RIG_OUT=out/rig_probe/swing16 \
 **还没做**（要接进游戏先补这些）：`S` 按游戏单位尺寸（32×53）调；肘/膝拆分件；动作曲线改成
 `rig/actions/*.json`；接进 `godot/main.lua` + `render_diag` 探针（`nrig`/`nrigbone`）；门禁判别器自证。
 **目前只在探针里，游戏仍走帧动画。**
+
+### 9.2 第三条线：3D 角色管线（已跑通 2027-01-02，`3d_route.md` §8–§13）
+
+**先看分工表再动手**（谁的活别抢，抢了就是白花几十分钟）：
+
+| 环节 | 谁干 | 作用 / 产物 | 反着改会踩什么 |
+|---|---|---|---|
+| **出形** | **Hunyuan3D-2.1 shape**（`out/3d/hy3d_shape.py`，`/data/venv/bin/python` + CUDA） | 立绘 → 三角网格 `knight_raw.glb`（428k 面）。**只会出静态网格，没有骨骼** | 必须 `torch.set_default_dtype(torch.float16)`（fp32 14.8G+7.4G → 23G 内存 OOM）；输入图要 512 白底全身立绘（4×4 帧表不行） |
+| **减面** | **Blender** `-b -P out/3d/bl_dec.py`（Decimate） | 428k → **12k 面 / 0.9MB** | 不减面 = 仓库炸 + 引擎顶着百万面；预览用 `BLENDER_WORKBENCH`（`-b` 下 EEVEE 每张 50s） |
+| **上色** | **Hunyuan3D-2.1 paint**（`hy3d_paint.py`） | 网格 + 参考图 → PBR 贴图 2048² + `knight_tex_m4.obj` | **压串色唯一靠多参考图**（6 视图/512/4 张 turn360 帧）；8 视图 md5 与 6 视图相同；768 与 10 视图在 21GB 卡上炸 `NVML_SUCCESS == … CUDACachingAllocator.cpp`；参考图**别 convert('RGB')**（丢 alpha 白底变黑）；上游 bug 已修（传 list 时 `image_prompt` 未赋值） |
+| **绑骨 + 动画 + 导出** | **Blender** `-b -P out/3d/bl_rig.py` | 14 骨 Armature + **解析权重**蒙皮 + `walk` 1s/24fps 关键帧 + glTF 导出 `knight_walk_m4.glb` | **`parent_set(type='ARMATURE_AUTO')` 静默失败**（bone heat 无解仍返回 FINISHED，`vertex_groups`=0 → 动画在动网格不动，判据=帧间顶点最大位移）；Blender 5.x `Action` 无 `.fcurves`（slotted actions） |
+| **出预览/验收** | **Blender** WORKBENCH 渲四视图 + 走路 4 帧 | `tex_sheet_m4.png` / `walk_sheet_m4.png`——**门禁不看语义，只有眼睛能判造型/步态** | 省了这步 = 交付一个「颜色对但串色/姿势怪」的资产 |
+| **入库** | 拷 `godot/assets/knight3d/knight_walk.glb` + **`godot --headless --path godot --import`** | 生成 `.import` + 拆出贴图；`gs.load` 才拿得到 PackedScene | **不 `--import` → `gs.load` 返回 nil**（`No loader found for resource`）；`--import` 会在 `godot/assets/**` 生成上百个 `.import`（`.gitignore` 已 `*.import` + `!godot/assets/knight3d/*.import`） |
+| **进游戏（3D）** | **`godot/world3d.lua`** 的 `if s.glb then` 分支 | `gs.load`→`instantiate()`→`apply_toon()`→按 `visible_h/2` 缩放→patrol 巡走 | 骨骼动画**不能靠 delta 自动播**（`same_cam_identical` 变红）→ `ap.play(anim)+ap.pause()` 后每 tick `ap.seek(位移推进 % len, true)`；模型默认朝 **+Z** → `rotation_y = 90 - heading` |
+
+**渲染侧分工（toon 那两步）**：
+- **`TOON_SHADER`**（`world3d.lua`，spatial / `unshaded, cull_back`）：`fragment()` 自己算 banded lambert 三档 + rim，
+  **不写 `light()` 回调** → 与引擎光照状态解耦；`sun_dir` 由相机参数 `sun_pitch/sun_yaw` 算**常量**
+  （不从 `DirectionalLight3D` 读）；着色器里**无 TIME / 无噪声 / 无随机**（确定性）。
+- **`OUTLINE_SHADER`**（`cull_front` + `VERTEX += NORMAL*width`，`width` 默认 0.022）：作 `next_pass` 挂在 toon 材质上；
+  world.json 里 `"toon": false` / `"outline": 0.01` 可覆盖。
+- `apply_toon()`：递归找 `MeshInstance3D`（glb 网格在 `<Name>/Rig/knight`，按 `__class` 判类型），
+  逐 surface 取导入后的 `StandardMaterial3D.albedo_texture` 覆写 `ShaderMaterial`。
+
+**决定：世界保持混用（4 sprite + 1 glb），不全切 3D**：俯视相机下小兵在屏上约 30px 高时，
+3D 版**不如帧动画好读**（盔缨从上看是一坨蓝、侧身分不清前后）。3D 路线的画质天花板是 paint 贴图
+（碎块 UV 岛 + 512 分辨率上限），不是着色器/骨骼。要走「3D 更像手绘」→ `design.md` §12.15 路线⑤
+（低模 + 正交相机 + 赛璐珞 → 渲多向帧图）。
+
+**第二个角色（维京，2027-01-02）= 同一条链复跑**：`3d_route.md` §14。两条「换角色就会撞」的新规矩：
+1. **绑骨参数要按体型量**：`bl_rig.py` 的手臂/腿骨阈值是骑士的（|x| 0.125–0.185、腿 0.115）；
+   维京 |x| 到 0.53 → 用 `out/3d/bl_rig2.py`（8 个体型常量走 argv）先跑 `bkinspect3.py` 量每段 z 的 x 区间再填。
+2. **「到处走」用 `patrol.area=[x0,z0,x1,z1]`**（世界坐标矩形，`make_patrol` 第 6 参）；
+   `patrol.radius` 只是绕出生点的环，不叫到处走。3D 模型的**旋转**是白送的（`rotation_y = 90 - heading`，任意角度）。
+
+**判据**：`luajit tests/world3d.lua` → `ok=true`（`same_cam_identical=true`）+
+`luajit tests/lint.lua` → `LINT PASS` + `luajit tests/all.lua`（10 阶段全 ok，含 world3d/gate）。
+`world/stream3d_world.json` 现在是 6 只：4 sprite + `knight3d` + `viking3d`（维京全图游走）。
+**产物别入库**：中间件全在 `out/3d/`（gitignore），入库只有 `godot/assets/knight3d/`（glb + 贴图 + 3 个 `.import`）。

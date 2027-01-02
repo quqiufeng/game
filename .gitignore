@@ -64,3 +64,4 @@ prof.json
 # godot --import 产物（.import 清单由编辑器生成，不入库；knight3d 的 3D 资产例外）
 *.import
 !godot/assets/knight3d/*.import
+!godot/assets/viking3d/*.import

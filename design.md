@@ -844,7 +844,9 @@ json_stringify / print / free / error / Vector2 / Vector3 / Vector2i / Color / N
 - 纪律（踩过的坑就这么避）：
   - **不许 -ffast-math**，累加顺序与 Lua 版一致（行优先、double、不减顺序）→ 结果逐位相同，golden 不用重掷；
   - C 里**不许 rand/时间/全局状态**（`sim_hash` 必须只随输入变）；跨机/跨编译器要能一致；
-  - 拿不到 `.so` 时必须能回退（`pcall(require,"ffi_native")` → nil），别让 headless/别架构直接崩；
+  - 拿不到 `.so` 时必须能回退：**判 `nat.available`**（false = 全桩表，每个包装函数返回 nil），
+    原因在 `nat.err` —— 别判 `if nat then`（LuaJIT `require` 拿到 nil 会把 `package.loaded` 置 true，
+    调用方拿到的是 boolean）；
   - 别把 `ffi.cast("T*", lua_string)` 的指针存起来（字符串被 GC 就是悬垂指针）——当场用完就丢。
 - 判断要不要 C：先用 `luajit` 量一遍（现成：`~/iso_gen/godot/perf/simport.lua`，2000 tick：
   `step=1ms`、`state+encode=31ms`、`sha256=9ms`）——**41ms 的 sim 不值得重写**；要 C 的是

@@ -95,6 +95,22 @@ Script vocabulary: `right:N` / `wait:N` / `goto:X,Y` / `pick` / `ult` / `whirl` 
 - Any optimization must keep `sim_hash` and the picture byte-identical: `gate --name demo2` →
   `ok=true ssim=1.0000 phash_hd=0 roi_hud=1.0000 roi_board=1.0000`.
 
+## Asset pipelines: who does what (2027-01-02)
+
+Three lines — do not mix them (details: `AGENTS.md` §9 / §9.1 / §9.2, `3d_route.md` §8–§13):
+
+| stage | owner | role |
+|---|---|---|
+| 2D frame sheets | apimart/Nano (`tools/apimart.lua`) → `tests/slice.lua` + `native/slice.c` → `godot/tests/asset_check.lua` → `tests/asset.lua install` | 4×4 sheet → 16 cells → geometric gate (NOT semantic: you must `read` the png) → `godot/assets/<role><act>16` → `godot/main.lua` plays by tick |
+| 3D mesh shape | Hunyuan3D-2.1 shape (`out/3d/hy3d_shape.py`, `/data/venv/bin/python` + CUDA) | image → static triangle mesh only; **no skeleton**; needs `torch.float16` (fp32 OOMs) |
+| decimate / rig / skin / animate / export / preview | **Blender** `-b -P out/3d/bl_dec.py|bl_rig.py` | 428k→12k tris, 14-bone Armature + *analytic weights* (`ARMATURE_AUTO` fails silently: `vertex_groups`=0 → mesh does not move), `walk` 1s/24fps, glTF export `knight_walk.glb`, WORKBENCH 4-view preview to eyeball the result |
+| 3D texture | Hunyuan3D-2.1 paint (`out/3d/hy3d_paint.py`) | mesh + **4 reference views** → 2048² PBR; multi-reference is the only thing that kills texture bleeding (more views = identical output; 768 res / 10 views crash the 21GB card) |
+| load / shade / pose | `godot/world3d.lua` `s.glb` branch | `gs.load` (needs `godot --import` first!) → `instantiate()` → `apply_toon()` (TOON_SHADER + OUTLINE_SHADER, sun_dir from camera params, no TIME/noise) → per-tick `ap.seek(displacement-driven t, true)`; the model faces +Z so `rotation_y = 90 - heading` |
+
+Decision: `world/stream3d_world.json` stays **mixed — 4 sprites + 1 glb**; at the top-down camera
+(≈30px tall on screen) the 3D knight reads worse than the hand-drawn frames. Gate:
+`luajit tests/world3d.lua` → `ok=true` (`same_cam_identical=true`), `tests/lint.lua` PASS, `tests/all.lua` 10/10.
+
 ## Where to look next
 
 - `AGENTS.md` §0 铁律 (rules), §2 projection-layer performance constraints, §8 the fully automated

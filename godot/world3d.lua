@@ -24,15 +24,23 @@ local function rnd(state, mod)
 	return lcg(state) % mod
 end
 
-local function make_patrol(seed, x, z, radius, count)
+local function make_patrol(seed, x, z, radius, count, area)
 	local pts = {}
 	local st = math.max(1, math.floor(seed or 1)) % 2147483646
 	for i = 1, count do
 		st = lcg((st + 1013) % 2147483647)
-		local a = (st % 3600) / 3600 * 2 * math.pi
-		st = lcg((st + 7919) % 2147483647)
-		local r = radius * (0.45 + 0.55 * ((st % 1000) / 1000))
-		pts[#pts + 1] = { x = x + math.cos(a) * r, z = z + math.sin(a) * r }
+		if area then
+			-- 「到处走」模式：路点在 area=[x0,z0,x1,z1] 整个矩形里撒（覆盖全图），不是绕某点的环
+			local u = (st % 10000) / 10000
+			st = lcg((st + 7919) % 2147483647)
+			local v = (st % 10000) / 10000
+			pts[#pts + 1] = { x = area[1] + (area[3] - area[1]) * u, z = area[2] + (area[4] - area[2]) * v }
+		else
+			local a = (st % 3600) / 3600 * 2 * math.pi
+			st = lcg((st + 7919) % 2147483647)
+			local r = radius * (0.45 + 0.55 * ((st % 1000) / 1000))
+			pts[#pts + 1] = { x = x + math.cos(a) * r, z = z + math.sin(a) * r }
+		end
 	end
 	return pts
 end
@@ -109,6 +117,8 @@ local function load_sprite_tex(pattern, count)
 		local p = string.format(pattern, i)
 		local img = gs.new("Image")
 		if img.load(ps.globalize_path(p)) == 0 then
+			-- mipmap：sprite 在俯视相机里被缩小 ~5 倍，没有 mipmap 边缘会闪 + 锯齿（看着像没融合）
+			img.generate_mipmaps()
 			local t = gs.new("ImageTexture")
 			t.set_image(img)
 			list[#list + 1] = t
@@ -116,6 +126,31 @@ local function load_sprite_tex(pattern, count)
 	end
 	assets[key] = list
 	return list
+end
+
+-- 接触阴影：脚下贴一片径向渐变黑洞（没有它 sprite 像贴纸浮在地上）
+local shadow_tex = nil
+local function get_shadow_tex()
+	if shadow_tex then return shadow_tex end
+	local n = 64
+	local img = gs.static("Image", "create", n, n, false, 5)
+	img.fill(gs.Color(1, 1, 1, 0))
+	for y = 0, n - 1 do
+		for x = 0, n - 1 do
+			local dx = (x + 0.5) / n * 2 - 1
+			local dy = (y + 0.5) / n * 2 - 1
+			local d = math.sqrt(dx * dx + dy * dy)
+			local a = 1 - d
+			if a > 0 then
+				a = a * a
+				img.set_pixel(x, y, gs.Color(1, 1, 1, a))
+			end
+		end
+	end
+	local t = gs.new("ImageTexture")
+	t.set_image(img)
+	shadow_tex = t
+	return t
 end
 
 -- ---------- 场景 ----------
@@ -232,7 +267,14 @@ local function attach_patrol(rec, s, px, pz, i)
 	local rad = tonumber(pg.radius) or 120
 	local cnt = math.max(2, math.floor(tonumber(pg.points) or 5))
 	local pseed = tonumber(pg.seed) or (i * 7919 + 13)
-	rec.patrol = make_patrol(pseed, px, pz, rad, cnt)
+	-- patrol.area=[x0,z0,x1,z1] = 全图游走（世界坐标矩形）；否则是绕出生点的环
+	local area = pg.area
+	if type(area) == "table" and #area >= 4 then
+		area = { tonumber(area[1]) or 0, tonumber(area[2]) or 0, tonumber(area[3]) or 0, tonumber(area[4]) or 0 }
+	else
+		area = nil
+	end
+	rec.patrol = make_patrol(pseed, px, pz, rad, cnt, area)
 	rec.wp = math.floor(tonumber(pg.start) or 1)
 	if rec.wp < 1 or rec.wp > #rec.patrol then rec.wp = 1 end
 	rec.cx, rec.cz = px, pz
@@ -417,7 +459,7 @@ local function build_world(root)
 				sp.texture = t
 				sp.pixel_size = tonumber(s.pixel_size) or 1.0
 				sp.billboard = 1              -- BILLBOARD_ENABLED
-				sp.shaded = false
+				sp.shaded = (s.shaded == true)
 				sp.centered = true
 				local pos = s.pos or { 0, 0, 0 }
 				local px = tonumber(pos[1]) or 0
@@ -429,8 +471,25 @@ local function build_world(root)
 					local sc = tonumber(s.visible_h) / th
 					sp.scale = gs.Vector3(sc, sc, sc)
 				end
+				-- 剪影硬边：默认 alpha 混合 + 无抗锯齿会让边缘发灰（像贴纸）；OPAQUE_PREPASS 先写深度再混合
+				pcall(function() sp.alpha_cut = 2 end)
 				w3.add_child(sp)
 				nsprites = nsprites + 1
+				-- 脚下接触阴影（贴地的一片径向黑洞，跟着身体走）
+				local sh = not s.no_shadow and gs.new("Sprite3D") or nil
+				if sh then
+					sh.name = tostring(s.id or ("spr" .. i)) .. "_sh"
+					sh.texture = get_shadow_tex()
+					sh.billboard = 0
+					sh.shaded = false
+					sh.centered = true
+					sh.rotation_degrees = gs.Vector3(-90, 0, 0)
+					local sw = math.max(30, (tonumber(s.visible_h) or 64) * 1.0)
+					sh.pixel_size = sw / 64
+					sh.modulate = gs.Color(0.03, 0.025, 0.02, 0.9)
+					sh.position = gs.Vector3(px, 0.6, pz)
+					w3.add_child(sh)
+				end
 				-- 转身帧集（360° 原地转身素材）：给了 turn_pattern 就「转身用转身帧、走路用走路帧」
 				local turn_frames, turn_n = nil, 0
 				if s.turn_pattern then
@@ -446,7 +505,8 @@ local function build_world(root)
 					back_frames = load_sprite_tex(s.back_pattern, math.floor(tonumber(s.back_count) or 16))
 				end
 				built.live_sprites[#built.live_sprites + 1] = {
-					node = sp, frames = texs, n = math.max(1, #texs),
+					id = s.id,
+					node = sp, shadow = sh, frames = texs, n = math.max(1, #texs),
 					fps = tonumber(s.fps) or 10,
 					frame0 = fr % math.max(1, #texs),
 					cur = fr % math.max(1, #texs),
@@ -510,6 +570,7 @@ local function build_world(root)
 				local hd = tonumber(s.face_deg) or 90
 				inst.rotation_degrees = gs.Vector3(0, 90 - hd, 0)
 				local rec = {
+					id = s.id,
 					node = inst, model = true, ap = ap, anim = anim, anim_len = anim_len,
 					frames = {}, n = 1,
 					fps = tonumber(s.fps) or 12, frame0 = 0, cur = 0,
@@ -683,6 +744,11 @@ function apply_sprite_tick(tick)
 				end
 			end
 		end
+		-- 接触阴影跟着身体走（贴地，只跟 x/z）
+		if s.shadow then
+			local p = s.node.position
+			s.shadow.position = gs.Vector3(p.x, 0.6, p.z)
+		end
 	end
 end
 
@@ -831,6 +897,28 @@ function _ready()
 	end
 end
 
+-- 相机跟拍：WORLD.camera.follow="<sprite id>" → 注视点每 tick 贴到那只单位身上
+-- （确定性：target 由 tick 状态算出，不读 delta/随机；四元没写 follow 时老行为不变）
+local function follow_camera()
+	local cs = WORLD and WORLD.camera
+	local id = cs and cs.follow
+	if not id then return end
+	local live = built.live_sprites
+	if not live then return end
+	local gx, gy, gz, n = 0, 0, 0, 0
+	for i = 1, #live do
+		local s = live[i]
+		if s.id == id then gx, gy, gz, n = gx + s.cx, gy + s.y, gz + s.cz, n + 1 end
+	end
+	if n == 0 then return end
+	local t = built.target
+	t[1], t[2], t[3] = gx / n, gy / n, gz / n
+	local cam = built.cam_node
+	local dist, pitch = built.cam_dist, built.cam_pitch
+	cam.position = gs.Vector3(t[1], t[2] + math.sin(pitch) * dist, t[3] + math.cos(pitch) * dist)
+	cam.look_at(gs.Vector3(t[1], t[2], t[3]), gs.Vector3(0, 1, 0))
+end
+
 -- 方向键 / WASD 平移注视点（demo 用：飞起来能看见 chunk 流式加载）
 local function pan_camera(dt)
 	local inp = gs.singleton("Input")
@@ -864,6 +952,7 @@ function _process(_delta)
 	if not shot_path or shot_path == "" then pan_camera(_delta or 0.016) end
 	frames_drawn = frames_drawn + 1
 	apply_sprite_tick(frames_drawn)
+	follow_camera()
 	if chunk.root then
 		-- 相机/注视点不变时 chunk_update 早退（dirty 判断）
 		chunk_update()

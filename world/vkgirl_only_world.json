@@ -1,0 +1,63 @@
+{
+ "schema": "world3d/v1",
+ "name": "vkgirl_only",
+ "clear_color": [
+  0.06,
+  0.075,
+  0.11,
+  1.0
+ ],
+ "camera": {
+  "target": [
+   640,
+   0,
+   640
+  ],
+  "distance": 220,
+  "pitch_deg": 55,
+  "fov": 42,
+  "far": 5000,
+  "sun_pitch": -52,
+  "sun_yaw": -38,
+  "sun_energy": 1.25,
+  "ambient": 0.55,
+  "follow": "vkgirl"
+ },
+ "chunks": {
+  "seed": 20270102,
+  "size": 256,
+  "view_radius": 2,
+  "near": 1,
+  "mid": 2
+ },
+ "sprites": [
+  {
+   "id": "vkgirl",
+   "asset": "vkgirl_walk16",
+   "pattern": "res://assets/vkgirl_walk16/vkgirl2_%d.png",
+   "count": 16,
+   "pos": [
+    640,
+    34,
+    640
+   ],
+   "visible_h": 76,
+   "pixel_size": 1.0,
+   "fps": 12,
+   "patrol": {
+    "radius": 150,
+    "points": 5,
+    "speed": 78,
+    "turn_rate": 360,
+    "seed": 91,
+    "heading": 0
+   },
+   "front_pattern": "res://assets/vkgirl_walk_front16/vkgfr3_%d.png",
+   "front_count": 16,
+   "back_pattern": "res://assets/vkgirl_walk_back16/vkgbk_%d.png",
+   "back_count": 16,
+   "turn_pattern": "res://assets/vkgirl_turn360/vkgt360_%d.png",
+   "turn_count": 24
+  }
+ ]
+}

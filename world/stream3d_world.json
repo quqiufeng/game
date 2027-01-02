@@ -1,166 +1,219 @@
 {
-  "schema": "world3d/v1",
-  "name": "stream3d_demo",
-  "clear_color": [
-    0.06,
-    0.075,
-    0.11,
-    1.0
+ "schema": "world3d/v1",
+ "name": "stream3d_demo",
+ "clear_color": [
+  0.06,
+  0.075,
+  0.11,
+  1.0
+ ],
+ "camera": {
+  "target": [
+   640,
+   0,
+   640
   ],
-  "camera": {
-    "target": [
-      640,
-      0,
-      640
+  "distance": 460,
+  "pitch_deg": 55,
+  "fov": 42,
+  "far": 5000,
+  "sun_pitch": -52,
+  "sun_yaw": -38,
+  "sun_energy": 1.25,
+  "ambient": 0.55
+ },
+ "chunks": {
+  "seed": 20270102,
+  "size": 256,
+  "view_radius": 2,
+  "near": 1,
+  "mid": 2
+ },
+ "sprites": [
+  {
+   "id": "knight",
+   "asset": "knight_walk16",
+   "pattern": "res://assets/knight_walk16/knight_%d.png",
+   "count": 16,
+   "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+   "turn_count": 24,
+   "pos": [
+    560,
+    34,
+    600
+   ],
+   "visible_h": 76,
+   "pixel_size": 1.0,
+   "fps": 12,
+   "patrol": {
+    "radius": 150,
+    "points": 5,
+    "speed": 78,
+    "turn_rate": 360,
+    "seed": 11,
+    "heading": 0
+   },
+   "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+   "front_count": 16,
+   "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+   "back_count": 16
+  },
+  {
+   "id": "knight_b",
+   "asset": "knight_walk16",
+   "pattern": "res://assets/knight_walk16/knight_%d.png",
+   "count": 16,
+   "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+   "turn_count": 24,
+   "pos": [
+    720,
+    34,
+    560
+   ],
+   "visible_h": 76,
+   "pixel_size": 1.0,
+   "fps": 12,
+   "patrol": {
+    "radius": 130,
+    "points": 5,
+    "speed": 66,
+    "turn_rate": 320,
+    "seed": 29,
+    "heading": 110
+   },
+   "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+   "front_count": 16,
+   "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+   "back_count": 16
+  },
+  {
+   "id": "knight_c",
+   "asset": "knight_walk16",
+   "pattern": "res://assets/knight_walk16/knight_%d.png",
+   "count": 16,
+   "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+   "turn_count": 24,
+   "pos": [
+    540,
+    34,
+    720
+   ],
+   "visible_h": 76,
+   "pixel_size": 1.0,
+   "fps": 12,
+   "patrol": {
+    "radius": 140,
+    "points": 6,
+    "speed": 84,
+    "turn_rate": 400,
+    "seed": 47,
+    "heading": 180
+   },
+   "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+   "front_count": 16,
+   "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+   "back_count": 16
+  },
+  {
+   "id": "knight_d",
+   "asset": "knight_walk16",
+   "pattern": "res://assets/knight_walk16/knight_%d.png",
+   "count": 16,
+   "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
+   "turn_count": 24,
+   "pos": [
+    760,
+    34,
+    730
+   ],
+   "visible_h": 76,
+   "pixel_size": 1.0,
+   "fps": 12,
+   "patrol": {
+    "radius": 120,
+    "points": 5,
+    "speed": 70,
+    "turn_rate": 300,
+    "seed": 71,
+    "heading": 270
+   },
+   "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
+   "front_count": 16,
+   "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
+   "back_count": 16
+  },
+  {
+   "id": "knight3d",
+   "glb": "res://assets/knight3d/knight_walk.glb",
+   "pos": [
+    640,
+    0,
+    620
+   ],
+   "visible_h": 76,
+   "anim": "walk",
+   "face_deg": 90,
+   "patrol": {
+    "radius": 150,
+    "points": 5,
+    "speed": 78,
+    "turn_rate": 360,
+    "seed": 11,
+    "heading": 0
+   }
+  },
+  {
+   "id": "viking3d",
+   "glb": "res://assets/viking3d/viking_walk.glb",
+   "pos": [
+    640,
+    34,
+    720
+   ],
+   "visible_h": 76,
+   "anim": "walk",
+   "face_deg": 90,
+   "patrol": {
+    "area": [
+     150,
+     150,
+     1130,
+     1130
     ],
-    "distance": 460,
-    "pitch_deg": 55,
-    "fov": 42,
-    "far": 5000,
-    "sun_pitch": -52,
-    "sun_yaw": -38,
-    "sun_energy": 1.25,
-    "ambient": 0.55
+    "points": 8,
+    "speed": 72,
+    "turn_rate": 320,
+    "seed": 51,
+    "heading": 0
+   }
   },
-  "chunks": {
-    "seed": 20270102,
-    "size": 256,
-    "view_radius": 2,
-    "near": 1,
-    "mid": 2
-  },
-  "sprites": [
-    {
-      "id": "knight",
-      "asset": "knight_walk16",
-      "pattern": "res://assets/knight_walk16/knight_%d.png",
-      "count": 16,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24,
-      "pos": [
-        560,
-        34,
-        600
-      ],
-      "visible_h": 76,
-      "pixel_size": 1.0,
-      "fps": 12,
-      "patrol": {
-        "radius": 150,
-        "points": 5,
-        "speed": 78,
-        "turn_rate": 360,
-        "seed": 11,
-        "heading": 0
-      },
-      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
-      "front_count": 16,
-      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
-      "back_count": 16
-    },
-    {
-      "id": "knight_b",
-      "asset": "knight_walk16",
-      "pattern": "res://assets/knight_walk16/knight_%d.png",
-      "count": 16,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24,
-      "pos": [
-        720,
-        34,
-        560
-      ],
-      "visible_h": 76,
-      "pixel_size": 1.0,
-      "fps": 12,
-      "patrol": {
-        "radius": 130,
-        "points": 5,
-        "speed": 66,
-        "turn_rate": 320,
-        "seed": 29,
-        "heading": 110
-      },
-      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
-      "front_count": 16,
-      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
-      "back_count": 16
-    },
-    {
-      "id": "knight_c",
-      "asset": "knight_walk16",
-      "pattern": "res://assets/knight_walk16/knight_%d.png",
-      "count": 16,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24,
-      "pos": [
-        540,
-        34,
-        720
-      ],
-      "visible_h": 76,
-      "pixel_size": 1.0,
-      "fps": 12,
-      "patrol": {
-        "radius": 140,
-        "points": 6,
-        "speed": 84,
-        "turn_rate": 400,
-        "seed": 47,
-        "heading": 180
-      },
-      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
-      "front_count": 16,
-      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
-      "back_count": 16
-    },
-    {
-      "id": "knight_d",
-      "asset": "knight_walk16",
-      "pattern": "res://assets/knight_walk16/knight_%d.png",
-      "count": 16,
-      "turn_pattern": "res://assets/knight_turn360/knt360_%d.png",
-      "turn_count": 24,
-      "pos": [
-        760,
-        34,
-        730
-      ],
-      "visible_h": 76,
-      "pixel_size": 1.0,
-      "fps": 12,
-      "patrol": {
-        "radius": 120,
-        "points": 5,
-        "speed": 70,
-        "turn_rate": 300,
-        "seed": 71,
-        "heading": 270
-      },
-      "front_pattern": "res://assets/knight_walk_front16/kntfr_%d.png",
-      "front_count": 16,
-      "back_pattern": "res://assets/knight_walk_back16/kntbk_%d.png",
-      "back_count": 16
-    },
-    {
-      "id": "knight3d",
-      "glb": "res://assets/knight3d/knight_walk.glb",
-      "pos": [
-        640,
-        0,
-        620
-      ],
-      "visible_h": 76,
-      "anim": "walk",
-      "face_deg": 90,
-      "patrol": {
-        "radius": 150,
-        "points": 5,
-        "speed": 78,
-        "turn_rate": 360,
-        "seed": 11,
-        "heading": 0
-      }
-    }
-  ]
+  {
+   "id": "vkgirl",
+   "asset": "vkgirl_walk16",
+   "pattern": "res://assets/vkgirl_walk16/vkgirl2_%d.png",
+   "count": 16,
+   "pos": [
+    640,
+    34,
+    640
+   ],
+   "visible_h": 76,
+   "pixel_size": 1.0,
+   "fps": 12,
+   "patrol": {
+    "radius": 150,
+    "points": 5,
+    "speed": 78,
+    "turn_rate": 360,
+    "seed": 91,
+    "heading": 0
+   },
+   "front_pattern": "res://assets/vkgirl_walk_front16/vkgfr3_%d.png",
+   "front_count": 16,
+   "back_pattern": "res://assets/vkgirl_walk_back16/vkgbk_%d.png",
+   "back_count": 16,
+   "turn_pattern": "res://assets/vkgirl_turn360/vkgt360_%d.png",
+   "turn_count": 24
+  }
+ ]
 }

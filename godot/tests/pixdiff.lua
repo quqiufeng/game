@@ -41,7 +41,7 @@ local function dhash(img)
 end
 
 local function roi(da, db, w, x0, y0, x1, y1)
-	if nat then
+	if nat and nat.available then
 		-- 纯计算进 C（native/pixdiff.c）：几十万像素的循环，C 里 <1ms，Lua 里要几十 ms
 		local r = nat.pixdiff_stats(da, db, w, y1, x0, y0, x1, y1)
 		if r then
