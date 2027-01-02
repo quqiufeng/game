@@ -452,8 +452,9 @@ luajit tests/asset.lua check godot/assets/<名>_walk_front16   # SLICE CHECK PAS
   兜底才是 **`envs.sh`**（`curl -s -F file=@sq.png https://envs.sh` → 一行直链，但响应带 `x-expires` → 会过期）。
   已挂的别再指望：catbox / litterbox（2027-01-02 空回包）、`0x0.st`（关停上传）、`tmpfiles`（`/dl/` 302 回 HTML →
   apimart 报 `Unsupported media format`）。
-- **被用户否掉的两条（别重走）**：① **Hunyuan3D 3D 角色**（`godot/assets/vkgirl3d/`，用户「比刚才丑多了」：
-  paint 的 512 贴图糊 + 俯视小尺寸下不好读）；② **2D cutout 骨架**（`out/vkgirl_rig/compose.py` 六块拆件程序转骨头，
+- **被用户否掉的两条（别重走，资产已删，别照抄旧笔记去找）**：① **Hunyuan3D 3D 角色**
+  （女维京那份 `godot/assets/vkgirl3d/` 已删；用户「比刚才丑多了」：paint 的 512 贴图糊 + 俯视小尺寸下不好读。
+  同管线出的 `knight3d`、`viking3d` 还留在仓库里）；② **2D cutout 骨架**（`out/vkgirl_rig/` 六块拆件程序转骨头，
   用户「丑啊」：正面透视一压就是纸片人，摆臂像开合跳）。**正面走只有图生视频这一条路**。
 
 **特效素材（爆炸/烟花，2027-01-01 落地）**：同一条件链多两个 motion 模板 ——
