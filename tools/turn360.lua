@@ -268,8 +268,9 @@ if not url then
   end
   if ref_rel and sh("git cat-file -e HEAD:" .. ref_rel .. " 2>/dev/null && echo YES"):find("YES") then
     local remote = (sh("git remote get-url origin"):gsub("%s+$", ""))
+    -- 注意别写 `local o, r = A or B`：or 只保留第一个返回值（r 会是 nil）
     local owner, repo = remote:match("github%.com[:/]([^/]+)/([^/]+)%.git$")
-      or remote:match("github%.com[:/]([^/]+)/([^/]+)$")
+    if not owner then owner, repo = remote:match("github%.com[:/]([^/]+)/([^/]+)$") end
     local branch = (sh("git rev-parse --abbrev-ref HEAD"):gsub("%s+$", ""))
     if owner and repo and branch ~= "" then
       local cand = string.format("https://raw.githubusercontent.com/%s/%s/%s/%s",
